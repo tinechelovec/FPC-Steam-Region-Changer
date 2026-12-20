@@ -147,7 +147,7 @@ try:
 except Exception:
     tg_types = None
 NAME = "Steam Region Changer"
-VERSION = "1.0.13"
+VERSION = "1.1.0"
 DESCRIPTION = "Смена региона Steam (Steam Region Changer)"
 CREDITS = "@tinechelovec"
 UUID = "001ab503-775a-41c2-8b96-4207daaf33a7"
@@ -165,8 +165,8 @@ GITHUB_UPDATE_URL = os.getenv("SRC_PLUGIN_UPDATE_URL", "https://raw.githubuserco
 INSTRUCTION_URL = "https://teletype.in/@tinechelovec/nar8B0PvCQg"
 ALT_INSTRUCTION_URL = "https://github.com/tinechelovec/FPC-Steam-Region-Changer/blob/main/instructions.md"
 
-REGION_REQUEST_TIMEOUT = float(os.getenv("REGION_REQUEST_TIMEOUT", "30"))
-REGION_CONNECT_TIMEOUT = float(os.getenv("REGION_CONNECT_TIMEOUT", "15"))
+REGION_REQUEST_TIMEOUT = float(os.getenv("REGION_REQUEST_TIMEOUT", "25"))
+REGION_CONNECT_TIMEOUT = float(os.getenv("REGION_CONNECT_TIMEOUT", "10"))
 
 REGION_WAIT_INTERVAL = 1.5
 REGION_WAIT_TRIES = 3
@@ -186,6 +186,7 @@ URL_REDEEM_GIFT = "https://store.steampowered.com/account/ajaxredeemwalletcode/"
 URL_ACCOUNT_HISTORY = "https://store.steampowered.com/account/history/"
 URL_ACCOUNT_LICENSES = "https://store.steampowered.com/account/licenses/"
 URL_ACCOUNT = "https://store.steampowered.com/account/"
+URL_CART = "https://store.steampowered.com/cart/"
 
 RATE_LIMIT_DELAY = 30
 
@@ -417,6 +418,9 @@ COUNTRY_NAMES: dict[str, str] = {
     "RU": "🇷🇺 Россия",
     "KZ": "🇰🇿 Казахстан",
     "UA": "🇺🇦 Украина",
+    "US": "🇺🇸 США",
+    "IN": "🇮🇳 Индия",
+    "FR": "🇫🇷 Франция",
     "GB": "🇬🇧 Великобритания",
     "DE": "🇩🇪 Германия",
     "CH": "🇨🇭 Швейцария",
@@ -450,6 +454,38 @@ COUNTRY_NAMES: dict[str, str] = {
     "BY": "🇧🇾 Беларусь",
     "AZ": "🇦🇿 Азербайджан",
     "GE": "🇬🇪 Грузия",
+    "EE": "🇪🇪 Эстония",
+    "BA": "🇧🇦 Босния и Герцеговина",
+    "CA": "🇨🇦 Канада",
+    "AU": "🇦🇺 Австралия",
+    "CN": "🇨🇳 Китай",
+    "AE": "🇦🇪 ОАЭ",
+    "UZ": "🇺🇿 Узбекистан",
+    "AM": "🇦🇲 Армения",
+    "KG": "🇰🇬 Киргизия",
+    "MD": "🇲🇩 Молдова",
+    "NO": "🇳🇴 Норвегия",
+    "NL": "🇳🇱 Нидерланды",
+    "IT": "🇮🇹 Италия",
+    "ES": "🇪🇸 Испания",
+    "CZ": "🇨🇿 Чехия",
+    "AT": "🇦🇹 Австрия",
+    "FI": "🇫🇮 Финляндия",
+    "DK": "🇩🇰 Дания",
+    "PT": "🇵🇹 Португалия",
+    "IE": "🇮🇪 Ирландия",
+    "BE": "🇧🇪 Бельгия",
+    "GR": "🇬🇷 Греция",
+    "RO": "🇷🇴 Румыния",
+    "HU": "🇭🇺 Венгрия",
+    "BG": "🇧🇬 Болгария",
+    "SK": "🇸🇰 Словакия",
+    "LT": "🇱🇹 Литва",
+    "LV": "🇱🇻 Латвия",
+    "RS": "🇷🇸 Сербия",
+    "PK": "🇵🇰 Пакистан",
+    "EG": "🇪🇬 Египет",
+    "NG": "🇳🇬 Нигерия",
 }
 
 class RegionResult:
@@ -499,6 +535,7 @@ class AccountEligibility:
     purchased: bool = False
     key_activated: bool = False
     region_fixed: bool = False
+    page_before: dict[str, Any] | None = None
 
 @dataclass
 class AccountRegionResult:
@@ -659,11 +696,118 @@ DEFAULT_STEAM_HEADERS = {
     "Sec-Ch-Ua-Platform": '"Windows"',
 }
 
+
 class SteamSessionDropped(Exception):
+
     pass
 
+
 class PushConfirmationTimeout(Exception):
+
     pass
+
+
+_PREFERRED_PROXY_SCHEME_CACHE: dict[str, str] = {}
+_PREFERRED_PROXY_SCHEME_LOCK = threading.Lock()
+
+
+def _proxy_host_port(proxy_url: str) -> str:
+    try:
+        from yarl import URL as _YURL
+        u = _YURL(proxy_url)
+        if u.host and u.port:
+            return f"{u.host.lower()}:{u.port}"
+    except Exception:
+        pass
+    return ""
+
+
+def _apply_preferred_proxy_scheme(proxy_url: str) -> str:
+    norm = normalize_proxy_url(proxy_url)
+    if not norm:
+        return norm
+    hp = _proxy_host_port(norm)
+    if not hp:
+        return norm
+    with _PREFERRED_PROXY_SCHEME_LOCK:
+        pref = _PREFERRED_PROXY_SCHEME_CACHE.get(hp)
+    if pref and norm.lower().startswith("http://") and pref == "socks5h":
+        return "socks5h://" + norm[len("http://"):]
+    return norm
+
+
+def _toggle_proxy_scheme(proxy_url: str) -> str | None:
+    norm = normalize_proxy_url(proxy_url)
+    if not norm:
+        return None
+    low = norm.lower()
+    if low.startswith("http://"):
+        return "socks5h://" + norm[len("http://"):]
+    if low.startswith("socks5h://"):
+        return "http://" + norm[len("socks5h://"):]
+    if low.startswith("socks5://"):
+        return "http://" + norm[len("socks5://"):]
+    return None
+
+
+async def _probe_alternate_proxy_scheme(proxy_url: str, target_cc: str, timeout: float = 10.0) -> str | None:
+    alt = _toggle_proxy_scheme(proxy_url)
+    if not alt:
+        return None
+    try:
+        ok, cc = await check_proxy(alt, timeout=timeout, verify_steam=True)
+        if ok and (cc == (target_cc or "").upper() or not target_cc):
+            hp = _proxy_host_port(alt)
+            if hp and alt.lower().startswith("socks5h://"):
+                with _PREFERRED_PROXY_SCHEME_LOCK:
+                    _PREFERRED_PROXY_SCHEME_CACHE[hp] = "socks5h"
+            _log_event("proxy_scheme_switched", proxy=_mask_proxy(alt), country=cc)
+            return alt
+    except Exception:
+        pass
+    return None
+
+
+def _make_socks_connector(proxy_url: str, force_close: bool = False):
+    import aiohttp_socks
+
+    url = proxy_url
+    rdns = False
+    low = url.lower()
+    if low.startswith("socks5h://"):
+        url = "socks5://" + url[len("socks5h://"):]
+        rdns = True
+    elif low.startswith("socks4a://"):
+        url = "socks4://" + url[len("socks4a://"):]
+        rdns = True
+    elif low.startswith("socks5://"):
+        rdns = True
+
+    kwargs: dict[str, Any] = {
+        "ssl": False,
+        "rdns": rdns,
+        "limit": 16,
+        "limit_per_host": 6,
+        "ttl_dns_cache": 300,
+    }
+    if force_close:
+        kwargs["force_close"] = True
+        kwargs["enable_cleanup_closed"] = True
+    else:
+        kwargs["force_close"] = False
+    for drop_keys in (
+        (),
+        ("ttl_dns_cache",),
+        ("limit", "limit_per_host", "ttl_dns_cache", "force_close", "enable_cleanup_closed"),
+    ):
+        try:
+            k = dict(kwargs)
+            for dk in drop_keys:
+                k.pop(dk, None)
+            return aiohttp_socks.ProxyConnector.from_url(url, **k)
+        except TypeError:
+            continue
+    return aiohttp_socks.ProxyConnector.from_url(url, ssl=False, rdns=rdns)
 
 
 class ProxyRequestStrategy:
@@ -679,22 +823,18 @@ class ProxyRequestStrategy:
             except Exception:
                 pass
             connector = None
-            if self._proxy and self._proxy.lower().startswith(("socks4://", "socks5://", "socks5h://")):
+            if self._proxy and self._proxy.lower().startswith(("socks4://", "socks4a://", "socks5://", "socks5h://")):
                 try:
-                    import aiohttp_socks
-                    try:
-                        connector = aiohttp_socks.ProxyConnector.from_url(
-                            self._proxy, ssl=False, force_close=True, enable_cleanup_closed=True
-                        )
-                    except TypeError:
-                        connector = aiohttp_socks.ProxyConnector.from_url(self._proxy, ssl=False)
+                    connector = _make_socks_connector(self._proxy, force_close=False)
                 except Exception as _ce:
                     logger.warning(f"[{NAME}] Ошибка SOCKS коннектора: {_ce}")
             if connector is None:
                 connector = aiohttp.TCPConnector(
                     ssl=False,
-                    force_close=True,
-                    enable_cleanup_closed=True,
+                    force_close=False,
+                    limit=16,
+                    limit_per_host=6,
+                    ttl_dns_cache=300,
                 )
             self._session = ClientSession(
                 headers=dict(DEFAULT_STEAM_HEADERS),
@@ -703,6 +843,7 @@ class ProxyRequestStrategy:
                     total=cfg_to,
                     connect=REGION_CONNECT_TIMEOUT,
                     sock_connect=REGION_CONNECT_TIMEOUT,
+                    sock_read=min(cfg_to, 18.0),
                 ),
             )
         return self._session
@@ -743,7 +884,7 @@ class ProxyRequestStrategy:
 
     async def request(self, url: str, method: str = "GET", **kwargs: Any) -> ClientResponse:
         session = self._get_session()
-        is_socks = bool(self._proxy and self._proxy.lower().startswith(("socks4://", "socks5://", "socks5h://")))
+        is_socks = bool(self._proxy and self._proxy.lower().startswith(("socks4://", "socks4a://", "socks5://", "socks5h://")))
         if is_socks:
             kwargs.pop("proxy", None)
             kwargs.pop("proxy_auth", None)
@@ -778,8 +919,12 @@ class ProxyRequestStrategy:
         kwargs["headers"] = req_headers
         logger.debug(f"[{NAME}] [HTTP {method}] {url} через {_mask_proxy(self._proxy or 'прямое соединение')}")
 
+        data_obj = kwargs.get("data")
+        is_multipart = bool(getattr(data_obj, "is_multipart", False))
+        max_net_tries = 1 if is_multipart else 3
+
         last_exc: Exception | None = None
-        for net_try in range(2):
+        for net_try in range(max_net_tries):
             try:
                 response = await session.request(method, url, **kwargs)
                 break
@@ -789,9 +934,16 @@ class ProxyRequestStrategy:
                 ConnectionResetError,
             ) as exc:
                 last_exc = exc
-                if net_try == 0:
+                if net_try + 1 < max_net_tries:
                     logger.debug(f"[{NAME}] Обрыв сокета прокси на {url} ({type(exc).__name__}), повторяем запрос...")
-                    await asyncio.sleep(0.6)
+                    await asyncio.sleep(0.4)
+                    continue
+                raise
+            except (asyncio.TimeoutError, aiohttp.ServerTimeoutError) as exc:
+                last_exc = exc
+                if net_try == 0 and max_net_tries > 1:
+                    logger.debug(f"[{NAME}] Таймаут прокси на {url} ({type(exc).__name__}), повторяем запрос...")
+                    await asyncio.sleep(0.5)
                     continue
                 raise
         else:
@@ -850,6 +1002,7 @@ class ProxyRequestStrategy:
 def parse_store_page(html_text: str) -> dict:
     country_code = None
     wallet_currency = None
+    wallet_balance = 0
     wallet_fixed = False
     m = re.search(r'data-userinfo="([^"]+)"', html_text or "")
     if m:
@@ -859,7 +1012,11 @@ def parse_store_page(html_text: str) -> dict:
             country_code = data.get("country_code")
             wallet_currency = data.get("wallet_currency")
             bal = data.get("wallet_balance", 0)
-            if bal and int(bal) > 0:
+            try:
+                wallet_balance = int(bal or 0)
+            except Exception:
+                wallet_balance = 0
+            if wallet_balance > 0:
                 wallet_fixed = True
         except Exception:
             pass
@@ -867,6 +1024,7 @@ def parse_store_page(html_text: str) -> dict:
         "country_code": country_code,
         "wallet_fixed": wallet_fixed,
         "wallet_currency": wallet_currency,
+        "wallet_balance": wallet_balance,
     }
 
 
@@ -968,18 +1126,24 @@ class SteamLoginFailed(Exception):
     pass
 
 
-async def _ensure_session_cookie(request_strategy: ProxyRequestStrategy, domain: str = "steamcommunity.com") -> str:
+async def _ensure_session_cookie(
+    request_strategy: ProxyRequestStrategy,
+    domain: str = "steamcommunity.com",
+    fast_local: bool = False,
+) -> str:
     cookie = str(request_strategy.cookies(domain).get("sessionid") or "").strip()
     if cookie:
         return cookie
-    paths = (
-        ("https://steamcommunity.com/login/home/?goto=", "https://steamcommunity.com/")
-        if domain == "steamcommunity.com"
-        else (f"https://{domain}/",)
-    )
-    for url in paths:
+    from yarl import URL
+    if not fast_local:
+        probe_url = f"https://{domain}/"
         try:
-            resp = await request_strategy.request(url, method="GET", allow_redirects=False)
+            resp = await request_strategy.request(
+                probe_url,
+                method="HEAD",
+                allow_redirects=False,
+                timeout=aiohttp.ClientTimeout(total=5.0, connect=4.0, sock_connect=4.0, sock_read=4.0),
+            )
             try:
                 await resp.read()
             finally:
@@ -990,14 +1154,13 @@ async def _ensure_session_cookie(request_strategy: ProxyRequestStrategy, domain:
         if cookie:
             _log_event("sessionid_ready", level=logging.DEBUG, domain=domain, source="steam")
             return cookie
-    from yarl import URL
     cookie = secrets.token_hex(12)
     request_strategy._get_session().cookie_jar.update_cookies(
         {"sessionid": cookie}, response_url=URL(f"https://{domain}/")
     )
     if request_strategy.cookies(domain).get("sessionid") != cookie:
         raise SteamLoginFailed(f"Не удалось сохранить Steam sessionid для {domain}")
-    _log_event("sessionid_ready", level=logging.INFO, domain=domain, source="client")
+    _log_event("sessionid_ready", level=logging.DEBUG, domain=domain, source="client")
     return cookie
 
 
@@ -1051,6 +1214,7 @@ async def _finalize_steam_session(
     steamid: int = 0,
     login_label: str = "",
 ) -> dict[str, dict[str, str]]:
+
     from urllib3.util import parse_url
     from yarl import URL
 
@@ -1083,32 +1247,47 @@ async def _finalize_steam_session(
         if effective_steamid:
             steam._steamid = effective_steamid
 
+        token_tasks = []
+        token_hosts: list[tuple[str, bool]] = []
         for token in getattr(tokens, "transfer_info", []) or []:
             host = (parse_url(token.url).host or "").lower()
-            is_critical = host in critical_hosts
-            ok_tok = await _set_token_safe(
-                steam._requests,
-                url=token.url,
-                nonce=token.params.nonce,
-                auth=token.params.auth,
-                steamid=effective_steamid,
-                retries=3 if is_critical else 1,
+            if host not in critical_hosts:
+                continue
+            token_hosts.append((host, True))
+            token_tasks.append(
+                _set_token_safe(
+                    steam._requests,
+                    url=token.url,
+                    nonce=token.params.nonce,
+                    auth=token.params.auth,
+                    steamid=effective_steamid,
+                    retries=3,
+                )
             )
-            if not ok_tok and is_critical:
-                logger.warning(f"[{lbl}] settoken не прошёл для {host} (попытка финализации {fin_try}/3)")
+        if token_tasks:
+            tok_results = await asyncio.gather(*token_tasks, return_exceptions=True)
+            for (host, is_critical), ok_tok in zip(token_hosts, tok_results):
+                if is_critical and (isinstance(ok_tok, Exception) or not ok_tok):
+                    logger.warning(f"[{lbl}] settoken не прошёл для {host} (попытка финализации {fin_try}/3)")
 
-        for store_try in range(2):
-            try:
-                await steam._requests.bytes("https://store.steampowered.com/", "GET")
-                break
-            except Exception as exc:
-                if store_try == 0 and _is_network_error(exc):
-                    await asyncio.sleep(1.0)
-                    continue
-                logger.debug(f"[{lbl}] GET store.steampowered.com после settoken: {exc}")
+        store_cookies_now = steam._requests.cookies("store.steampowered.com")
+        has_store_sec = any(
+            "steamloginsecure" in str(k).lower() and bool(v)
+            for k, v in store_cookies_now.items()
+        )
+        if not has_store_sec:
+            for store_try in range(2):
+                try:
+                    await steam._requests.bytes("https://store.steampowered.com/account/", "GET")
+                    break
+                except Exception as exc:
+                    if store_try == 0 and _is_network_error(exc):
+                        await asyncio.sleep(0.6)
+                        continue
+                    logger.debug(f"[{lbl}] GET store.steampowered.com/account/ после settoken: {exc}")
 
-        store_sid = await _ensure_session_cookie(steam._requests, "store.steampowered.com")
-        await _ensure_session_cookie(steam._requests, "steamcommunity.com")
+        store_sid = await _ensure_session_cookie(steam._requests, "store.steampowered.com", fast_local=True)
+        await _ensure_session_cookie(steam._requests, "steamcommunity.com", fast_local=True)
         if not steam._requests.cookies("checkout.steampowered.com").get("sessionid"):
             try:
                 steam._requests._get_session().cookie_jar.update_cookies(
@@ -1118,17 +1297,11 @@ async def _finalize_steam_session(
             except Exception:
                 pass
 
-        try:
-            await steam._requests.bytes("https://help.steampowered.com/", "GET")
-        except Exception:
-            pass
-
         cookies: dict[str, dict[str, str]] = {}
         for host in (
             "steamcommunity.com",
             "store.steampowered.com",
             "checkout.steampowered.com",
-            "help.steampowered.com",
         ):
             c_map = dict(steam._requests.cookies(host))
             if c_map:
@@ -1315,6 +1488,7 @@ async def _try_import_manual_steam():
             code_type: int,
             is_email: bool,
         ) -> tuple[Any, str]:
+
             from pysteamauth.errors.exceptions import SteamError
 
             recreated_for_totp = False
@@ -1327,9 +1501,10 @@ async def _try_import_manual_steam():
                         code_type=code_type,
                     )
                     logger.info(f"[{self._login}] Guard-код отправлен в Steam, начинаем polling...")
-                    poll_interval = state["poll_interval"]
+                    poll_interval = min(float(state["poll_interval"]), 2.5)
                     for _poll_i in range(12):
-                        await asyncio.sleep(poll_interval)
+                        wait_s = 0.4 if _poll_i == 0 else (1.2 if _poll_i == 1 else poll_interval)
+                        await asyncio.sleep(wait_s)
                         try:
                             sess = await self._poll_once(state)
                         except Exception as _p_err:
@@ -1420,7 +1595,7 @@ async def _try_import_manual_steam():
                     logger.warning(f"[{self._login}] Не удалось восстановить сессию по refresh_token: {str(_rf_err)[:80]}")
                     self.refresh_token = None
 
-            await _ensure_session_cookie(self._requests)
+            await _ensure_session_cookie(self._requests, fast_local=True)
 
             session = None
             auth_session = None
@@ -1470,6 +1645,7 @@ async def _try_import_manual_steam():
                     "poll_interval": poll_interval,
                 }
 
+
                 if push_conf is not None:
                     logger.info(f"[{self._login}] Выбран способ подтверждения: Steam Mobile Push (тип 4)")
                     if self._guard_provider is not None:
@@ -1479,38 +1655,44 @@ async def _try_import_manual_steam():
                             pass
                     device_code_type = getattr(EAuthSessionGuardType, "k_EAuthSessionGuardType_DeviceCode", 3)
                     push_deadline = time.monotonic() + 180.0
+                    push_poll_step = min(float(poll_interval), 3.0)
                     stale_push = False
                     while time.monotonic() < push_deadline:
-                        await asyncio.sleep(poll_interval)
-                        if self._guard_provider is not None and device_conf is not None:
-                            try:
-                                push_code = (await self._guard_provider(
-                                    self._login,
-                                    guard_type="push_code",
-                                    guard_detail="Steam Mobile App",
-                                ) or "").strip().upper()
-                            except Exception:
-                                push_code = ""
-                            if push_code:
-                                logger.info(f"[{self._login}] Получен 5-значный код Steam Guard во время Mobile Push, отправляем в Steam...")
-                                sess_res, outcome = await self._submit_guard_code_resilient(
-                                    state=state,
-                                    code=push_code,
-                                    code_type=device_code_type,
-                                    is_email=False,
-                                )
-                                if sess_res and sess_res.refresh_token:
-                                    session = sess_res
+                        next_poll_at = time.monotonic() + push_poll_step
+                        push_code = ""
+                        while time.monotonic() < next_poll_at and time.monotonic() < push_deadline:
+                            if self._guard_provider is not None and device_conf is not None:
+                                try:
+                                    push_code = (await self._guard_provider(
+                                        self._login,
+                                        guard_type="push_code",
+                                        guard_detail="Steam Mobile App",
+                                    ) or "").strip().upper()
+                                except Exception:
+                                    push_code = ""
+                                if push_code:
                                     break
-                                if outcome == "mismatch":
-                                    try:
-                                        await self._guard_provider(
-                                            self._login,
-                                            guard_type="push_code_invalid",
-                                            guard_detail="Steam Mobile App",
-                                        )
-                                    except Exception:
-                                        pass
+                            await asyncio.sleep(min(0.5, max(0.05, next_poll_at - time.monotonic())))
+                        if push_code:
+                            logger.info(f"[{self._login}] Получен 5-значный код Steam Guard во время Mobile Push, отправляем в Steam...")
+                            sess_res, outcome = await self._submit_guard_code_resilient(
+                                state=state,
+                                code=push_code,
+                                code_type=device_code_type,
+                                is_email=False,
+                            )
+                            if sess_res and sess_res.refresh_token:
+                                session = sess_res
+                                break
+                            if outcome == "mismatch":
+                                try:
+                                    await self._guard_provider(
+                                        self._login,
+                                        guard_type="push_code_invalid",
+                                        guard_detail="Steam Mobile App",
+                                    )
+                                except Exception:
+                                    pass
                         try:
                             session = await self._poll_once(state)
                         except Exception as _p_err:
@@ -1531,6 +1713,7 @@ async def _try_import_manual_steam():
                         logger.info(f"[{self._login}] Перезапускаем auth_session после истечения Push-сессии...")
                         continue
                     raise PushConfirmationTimeout("Требуется подтвердить вход в мобильном приложении Steam (Steam Guard Push)")
+
 
                 target_conf = device_conf or email_conf
                 if target_conf is not None:
@@ -1642,6 +1825,7 @@ async def _try_import_manual_steam():
             if not session or not session.refresh_token:
                 raise SteamLoginFailed("Не удалось получить сессию Steam (отсутствует refresh_token)")
 
+
             self.refresh_token = session.refresh_token
             steamid_val = int(getattr(auth_session, "steamid", 0) or getattr(self, "_steamid", 0) or 0)
             if steamid_val:
@@ -1724,7 +1908,7 @@ async def _try_import_qr_steam():
             if cancel_event and cancel_event.is_set():
                 _log_event("qr_worker_cancelled", order_id=oid_log, reason="cancelled_pre_login")
                 raise QRLoginCancelled("QR-авторизация отменена")
-            await _ensure_session_cookie(self._requests)
+            await _ensure_session_cookie(self._requests, fast_local=True)
             if cancel_event and cancel_event.is_set():
                 _log_event("qr_worker_cancelled", order_id=oid_log, reason="cancelled_post_cookie")
                 raise QRLoginCancelled("QR-авторизация отменена")
@@ -1801,11 +1985,29 @@ async def _try_import_qr_steam():
     return _QRSteamClass
 
 
+def _is_setcountry_accepted(status: int, body: str) -> bool:
+    if not (200 <= status < 300):
+        return False
+    low = (body or "").strip().lower()
+    if not low or "<html" in low or "<!doctype" in low:
+        return False
+    if low == "true":
+        return True
+    try:
+        parsed = json.loads(body)
+        if parsed is True:
+            return True
+        if isinstance(parsed, dict) and parsed.get("success") in (1, True):
+            return True
+    except Exception:
+        pass
+    return False
+
+
 async def set_country_raw(strategy: ProxyRequestStrategy, cc: str, session_id: str) -> bool:
     from yarl import URL
 
     hdrs = {"X-Requested-With": "XMLHttpRequest"}
-    ok_store = ok_chk = False
     store_sid = str(strategy.cookies("store.steampowered.com").get("sessionid") or session_id or "").strip()
     chk_sid = str(strategy.cookies("checkout.steampowered.com").get("sessionid") or store_sid).strip()
     if chk_sid and not strategy.cookies("checkout.steampowered.com").get("sessionid"):
@@ -1817,63 +2019,66 @@ async def set_country_raw(strategy: ProxyRequestStrategy, cc: str, session_id: s
         except Exception:
             pass
 
-    try:
-        resp = await strategy.request(
-            URL_SET_COUNTRY, method="POST",
-            data=aiohttp.FormData(fields=[("sessionid", store_sid), ("cc", cc)]),
-            headers={**hdrs, "Origin": "https://store.steampowered.com",
-                     "Referer": "https://store.steampowered.com/account/"},
-        )
-        try:
-            st = getattr(resp, "status", 0)
-            ok_store = (200 <= st < 300)
-            body = ""
-            try:
-                if hasattr(resp, "text"):
-                    body = await resp.text() if asyncio.iscoroutinefunction(resp.text) else resp.text()
-                else:
-                    body = str(resp)
-            except Exception:
-                body = ""
-        finally:
-            if hasattr(resp, "release"):
-                resp.release()
-        body_snip = body.strip().replace("\n", " ").replace("\r", " ")[:120]
-        _log_event("setcountry_response", target=cc, endpoint="store", status=st, response=body_snip)
-        logger.info(f"setcountry store HTTP {st} response: {body_snip}")
-    except Exception as e:
-        logger.debug(f"set_country store error: {e}")
-        _log_event("setcountry_response", target=cc, endpoint="store", status="error", error=str(e)[:60])
+    async def _post_one(endpoint_name: str, url: str, sid: str, origin: str, referer: str) -> tuple[bool, bool]:
 
-    try:
-        resp = await strategy.request(
-            URL_SET_COUNTRY_CHK, method="POST",
-            data=aiohttp.FormData(fields=[("sessionid", chk_sid), ("cc", cc)]),
-            headers={**hdrs, "Origin": "https://checkout.steampowered.com",
-                     "Referer": "https://checkout.steampowered.com/"},
-        )
         try:
-            st = getattr(resp, "status", 0)
-            ok_chk = (200 <= st < 300)
-            body = ""
+            resp = await strategy.request(
+                url,
+                method="POST",
+                data=aiohttp.FormData(fields=[("sessionid", sid), ("cc", cc)]),
+                headers={**hdrs, "Origin": origin, "Referer": referer},
+            )
             try:
-                if hasattr(resp, "text"):
-                    body = await resp.text() if asyncio.iscoroutinefunction(resp.text) else resp.text()
-                else:
-                    body = str(resp)
-            except Exception:
+                st = getattr(resp, "status", 0)
                 body = ""
-        finally:
-            if hasattr(resp, "release"):
-                resp.release()
-        body_snip = body.strip().replace("\n", " ").replace("\r", " ")[:120]
-        _log_event("setcountry_response", target=cc, endpoint="checkout", status=st, response=body_snip)
-        logger.info(f"setcountry checkout HTTP {st} response: {body_snip}")
-    except Exception as e:
-        logger.debug(f"set_country checkout error: {e}")
-        _log_event("setcountry_response", target=cc, endpoint="checkout", status="error", error=str(e)[:60])
+                try:
+                    if hasattr(resp, "text"):
+                        body = await resp.text() if asyncio.iscoroutinefunction(resp.text) else resp.text()
+                    else:
+                        body = str(resp)
+                except Exception:
+                    body = ""
+            finally:
+                if hasattr(resp, "release"):
+                    resp.release()
+            body_snip = body.strip().replace("\n", " ").replace("\r", " ")[:120]
+            low = body_snip.lower()
+            is_html = ("<html" in low or "<!doctype" in low)
+            accepted = _is_setcountry_accepted(st, body)
+            _log_event(
+                "setcountry_response",
+                level=logging.INFO if accepted else logging.WARNING,
+                target=cc,
+                endpoint=endpoint_name,
+                status=st,
+                accepted=accepted,
+                response=body_snip,
+            )
+            logger.info(f"setcountry {endpoint_name} HTTP {st} accepted={accepted} response: {body_snip}")
+            return accepted, is_html
+        except Exception as e:
+            logger.debug(f"set_country {endpoint_name} error: {e}")
+            _log_event("setcountry_response", level=logging.WARNING, target=cc, endpoint=endpoint_name, status="error", error=str(e)[:60])
+            return False, False
 
-    return ok_store or ok_chk
+    (ok_store, html_store), (ok_chk, _html_chk) = await asyncio.gather(
+        _post_one("store", URL_SET_COUNTRY, store_sid, "https://store.steampowered.com", "https://store.steampowered.com/account/"),
+        _post_one("checkout", URL_SET_COUNTRY_CHK, chk_sid, "https://checkout.steampowered.com", "https://checkout.steampowered.com/"),
+    )
+
+
+    if not ok_store:
+        if html_store:
+            logger.warning(f"setcountry store вернул HTML-заглушку/блокировку вместо JSON — пробуем повторить запрос к store...")
+        await asyncio.sleep(0.8)
+        store_sid_fresh = str(strategy.cookies("store.steampowered.com").get("sessionid") or store_sid).strip()
+        ok_store, html_store = await _post_one(
+            "store_retry", URL_SET_COUNTRY, store_sid_fresh, "https://store.steampowered.com", "https://store.steampowered.com/account/"
+        )
+
+    if html_store and not ok_store:
+        return False
+    return bool(ok_store or ok_chk)
 
 
 _REDEEM_DETAIL = {
@@ -1902,14 +2107,15 @@ def _decode_redeem_body(body: str) -> str:
 async def trigger_wallet_raw(strategy: ProxyRequestStrategy, session_id: str) -> str:
     fake = "".join(random.choices("ABCDEFGHJKMNPQRTVWXY23456789", k=15))
     fake = f"{fake[:5]}-{fake[5:10]}-{fake[10:15]}"
+    effective_sid = str(strategy.cookies("store.steampowered.com").get("sessionid") or session_id or "").strip()
     try:
         resp = await strategy.request(
             URL_REDEEM, method="POST",
-            data=aiohttp.FormData(fields=[("wallet_code", fake), ("sessionid", session_id)]),
+            data=aiohttp.FormData(fields=[("wallet_code", fake), ("sessionid", effective_sid)]),
             headers={
                 "X-Requested-With": "XMLHttpRequest",
                 "Origin": "https://store.steampowered.com",
-                "Referer": "https://store.steampowered.com/account/",
+                "Referer": "https://store.steampowered.com/account/redeemwalletcode",
             },
         )
         try:
@@ -1935,83 +2141,130 @@ async def trigger_wallet_raw(strategy: ProxyRequestStrategy, session_id: str) ->
         return f"<ошибка запроса: {str(e)[:120]}>"
 
 
-async def check_proxy(proxy_url: str, timeout: float = 8.0) -> tuple[bool, str]:
+async def check_proxy(proxy_url: str, timeout: float = 12.0, verify_steam: bool = True) -> tuple[bool, str]:
     clean_p = _mask_proxy(proxy_url)
     p_url = normalize_proxy_url(proxy_url)
     if not p_url:
         _log_event("proxy_check", level=logging.WARNING, status="fail", proxy=clean_p, err="invalid_url")
         return False, "пустой/неверный URL"
     t0 = time.monotonic()
-    country_code = "??"
-    geo_ok = False
-    geo_err = ""
     geo_endpoints = [
         ("http://ip-api.com/json/", "countryCode"),
         ("https://ipwho.is/", "country_code"),
         ("https://api.myip.com", "cc"),
     ]
-    is_socks = bool(p_url and p_url.lower().startswith(("socks4://", "socks5://", "socks5h://")))
+    is_socks = bool(p_url and p_url.lower().startswith(("socks4://", "socks4a://", "socks5://", "socks5h://")))
     connector = None
     if is_socks:
         try:
-            import aiohttp_socks
-            connector = aiohttp_socks.ProxyConnector.from_url(p_url, ssl=False)
+            connector = _make_socks_connector(p_url, force_close=True)
         except Exception:
-            pass
+            connector = None
     if connector is None:
         connector = aiohttp.TCPConnector(ssl=False)
-    client_timeout = aiohttp.ClientTimeout(total=timeout, connect=max(3.0, timeout / 2))
+
+    geo_timeout = aiohttp.ClientTimeout(
+        total=min(timeout, 6.0),
+        connect=min(5.0, timeout),
+        sock_connect=min(5.0, timeout),
+    )
+    steam_timeout = aiohttp.ClientTimeout(
+        total=timeout,
+        connect=min(8.0, timeout),
+        sock_connect=min(8.0, timeout),
+    )
     proxy_arg = None if is_socks else p_url
+
+    async def _fetch_one_geo(session: aiohttp.ClientSession, geo_url: str, key: str) -> tuple[str, str]:
+        try:
+            async with session.get(geo_url, proxy=proxy_arg, timeout=geo_timeout) as resp:
+                if resp.status == 200:
+                    data = await resp.json(content_type=None)
+                    if isinstance(data, dict) and data.get(key):
+                        cc_val = str(data[key]).strip().upper()
+                        if len(cc_val) == 2 and cc_val.isalpha():
+                            return cc_val, ""
+                return "??", f"HTTP {resp.status}"
+        except asyncio.TimeoutError:
+            return "??", "таймаут"
+        except Exception as e:
+            return "??", type(e).__name__
+
+    async def _get_geo(session: aiohttp.ClientSession) -> tuple[str, str]:
+
+        primary = geo_endpoints[:2]
+        tasks = [asyncio.create_task(_fetch_one_geo(session, u, k)) for u, k in primary]
+        last_err = ""
+        try:
+            for fut in asyncio.as_completed(tasks):
+                cc_val, err_val = await fut
+                if cc_val != "??":
+                    return cc_val, ""
+                if err_val:
+                    last_err = err_val
+        finally:
+            for t in tasks:
+                if not t.done():
+                    t.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+        for geo_url, key in geo_endpoints[2:]:
+            cc_val, err_val = await _fetch_one_geo(session, geo_url, key)
+            if cc_val != "??":
+                return cc_val, ""
+            if err_val:
+                last_err = err_val
+        return "??", last_err or "geo_failed"
+
+    async def _check_steam(session: aiohttp.ClientSession) -> tuple[bool, int | None, str]:
+        try:
+            async with session.get(
+                "https://store.steampowered.com/",
+                proxy=proxy_arg,
+                timeout=steam_timeout,
+                headers={"User-Agent": DEFAULT_STEAM_HEADERS["User-Agent"]},
+            ) as resp:
+                if resp.status in (200, 301, 302):
+                    return True, resp.status, ""
+                return False, resp.status, f"Steam HTTP {resp.status}"
+        except asyncio.TimeoutError:
+            return False, None, "SteamTimeout"
+        except Exception as e:
+            err_msg = _mask_proxy(str(e))[:80]
+            return False, None, err_msg or type(e).__name__
+
     try:
-        async with aiohttp.ClientSession(connector=connector, timeout=client_timeout) as session:
-            for geo_url, key in geo_endpoints:
-                try:
-                    async with session.get(geo_url, proxy=proxy_arg) as resp:
-                        if resp.status == 200:
-                            data = await resp.json(content_type=None)
-                            if isinstance(data, dict):
-                                val = data.get(key)
-                                if val:
-                                    country_code = str(val).upper()
-                                    geo_ok = True
-                                    break
-                        else:
-                            geo_err = f"HTTP {resp.status}"
-                except asyncio.TimeoutError:
-                    geo_err = "таймаут"
-                except Exception as e:
-                    geo_err = str(e)[:60]
-            try:
-                async with session.get(
-                    "https://store.steampowered.com/",
-                    proxy=proxy_arg,
-                    headers={"User-Agent": DEFAULT_STEAM_HEADERS["User-Agent"]},
-                ) as resp:
-                    elapsed = time.monotonic() - t0
-                    ms = int(elapsed * 1000)
-                    if resp.status in (200, 301, 302):
-                        _log_event("proxy_check", status="ok", proxy=clean_p, country=country_code, steam="OK", http=resp.status, ms=ms)
-                        return True, country_code
-                    else:
-                        _log_event("proxy_check", level=logging.WARNING, status="fail", proxy=clean_p, err=f"Steam HTTP {resp.status}", ms=ms)
-                        return False, f"Steam HTTP {resp.status}"
-            except asyncio.TimeoutError:
-                elapsed = time.monotonic() - t0
-                _log_event("proxy_check", level=logging.WARNING, status="fail", proxy=clean_p, err="SteamTimeout", ms=int(elapsed * 1000))
-                return False, "таймаут Steam"
-            except Exception as e:
-                elapsed = time.monotonic() - t0
-                err_msg = _mask_proxy(str(e))[:80]
-                _log_event("proxy_check", level=logging.WARNING, status="fail", proxy=clean_p, err=err_msg, ms=int(elapsed * 1000))
-                return False, f"Steam: {err_msg}"
+        async with aiohttp.ClientSession(connector=connector) as session:
+            if verify_steam:
+                (country_code, geo_err), (steam_ok, steam_http, steam_err) = await asyncio.gather(
+                    _get_geo(session),
+                    _check_steam(session),
+                )
+                ms = int((time.monotonic() - t0) * 1000)
+                if not steam_ok:
+                    _log_event("proxy_check", level=logging.WARNING, status="fail", proxy=clean_p, err=steam_err, ms=ms)
+                    return False, "таймаут Steam" if steam_err == "SteamTimeout" else f"Steam: {steam_err}"
+                if country_code == "??":
+                    _log_event("proxy_check", level=logging.WARNING, status="fail", proxy=clean_p, err=f"geo:{geo_err}", ms=ms)
+                    return False, f"geo: {geo_err}"
+                _log_event("proxy_check", status="ok", proxy=clean_p, country=country_code, steam="OK", http=steam_http, ms=ms)
+                return True, country_code
+
+            country_code, geo_err = await _get_geo(session)
+            ms = int((time.monotonic() - t0) * 1000)
+            if country_code == "??":
+                _log_event("proxy_check", level=logging.WARNING, status="fail", proxy=clean_p, err=f"geo:{geo_err}", ms=ms)
+                return False, f"geo: {geo_err}"
+            _log_event("proxy_check", status="ok", proxy=clean_p, country=country_code, steam="skipped", ms=ms)
+            return True, country_code
     except asyncio.TimeoutError:
-        elapsed = time.monotonic() - t0
-        _log_event("proxy_check", level=logging.WARNING, status="fail", proxy=clean_p, err="Timeout", ms=int(elapsed * 1000))
+        ms = int((time.monotonic() - t0) * 1000)
+        _log_event("proxy_check", level=logging.WARNING, status="fail", proxy=clean_p, err="Timeout", ms=ms)
         return False, "таймаут"
     except Exception as e:
-        elapsed = time.monotonic() - t0
+        ms = int((time.monotonic() - t0) * 1000)
         err_msg = _mask_proxy(str(e))[:80]
-        _log_event("proxy_check", level=logging.WARNING, status="fail", proxy=clean_p, err=err_msg, ms=int(elapsed * 1000))
+        _log_event("proxy_check", level=logging.WARNING, status="fail", proxy=clean_p, err=err_msg, ms=ms)
         return False, err_msg
 
 
@@ -2087,26 +2340,39 @@ async def check_account_eligibility(steam, login: str = "") -> AccountEligibilit
 
     net_errors: list[str] = []
 
-    try:
-        html_funds = await _fetch_authed_page(steam, URL_ADDFUNDS, login=login, retries=2)
-        parsed = parse_store_page(html_funds)
-        if parsed.get("wallet_fixed"):
+    res_funds, res_history, res_lic, res_acc = await asyncio.gather(
+        _fetch_authed_page(steam, URL_ADDFUNDS, login=login, retries=2),
+        _fetch_authed_page(steam, URL_ACCOUNT_HISTORY, login=login, retries=2),
+        _fetch_authed_page(steam, URL_ACCOUNT_LICENSES, login=login, retries=2),
+        _fetch_authed_page(steam, URL_ACCOUNT, login=login, retries=2),
+        return_exceptions=True,
+    )
+
+    for res in (res_funds, res_history, res_lic, res_acc):
+        if isinstance(res, SteamSessionDropped):
+            raise res
+
+    page_before: dict[str, Any] | None = None
+    if isinstance(res_funds, Exception):
+        logger.warning(f"[{login}] Ошибка проверки addfunds: {res_funds}")
+        net_errors.append(f"addfunds: {res_funds}")
+    else:
+        page_before = parse_store_page(res_funds)
+        if page_before.get("wallet_fixed"):
             logger.warning(f"[{login}] Кошелёк Steam уже зафиксирован на addfunds (были пополнения)")
             _log_event("account_eligibility_failed", login=login, reason="region_fixed")
             return AccountEligibility(
                 allowed=False,
                 reason=FailureReason.REGION_FIXED,
                 region_fixed=True,
+                page_before=page_before,
             )
-    except SteamSessionDropped:
-        raise
-    except Exception as e:
-        logger.warning(f"[{login}] Ошибка проверки addfunds: {e}")
-        net_errors.append(f"addfunds: {e}")
 
-    try:
-        html_history = await _fetch_authed_page(steam, URL_ACCOUNT_HISTORY, login=login, retries=2)
-        rows = re.findall(r'<tr[^>]*class="[^"]*(?:transactionRow|wallet_table_row)[^"]*"[^>]*>(.*?)</tr>', html_history, re.DOTALL | re.IGNORECASE)
+    if isinstance(res_history, Exception):
+        logger.warning(f"[{login}] Ошибка проверки истории транзакций: {res_history}")
+        net_errors.append(f"history: {res_history}")
+    else:
+        rows = re.findall(r'<tr[^>]*class="[^"]*(?:transactionRow|wallet_table_row)[^"]*"[^>]*>(.*?)</tr>', res_history, re.DOTALL | re.IGNORECASE)
         for r in rows:
             m_type = re.search(r'class="[^"]*wht_type[^"]*"[^>]*>(.*?)</td>', r, re.DOTALL | re.IGNORECASE)
             type_text = re.sub(r'<[^>]+>', ' ', m_type.group(1)).strip() if m_type else ''
@@ -2133,6 +2399,7 @@ async def check_account_eligibility(steam, login: str = "") -> AccountEligibilit
                     allowed=False,
                     reason=FailureReason.ACCOUNT_FUNDED,
                     wallet_funded=True,
+                    page_before=page_before,
                 )
 
             is_explicit_purchase = bool(
@@ -2154,16 +2421,14 @@ async def check_account_eligibility(steam, login: str = "") -> AccountEligibilit
                 allowed=False,
                 reason=FailureReason.ACCOUNT_PURCHASED,
                 purchased=True,
+                page_before=page_before,
             )
-    except SteamSessionDropped:
-        raise
-    except Exception as e:
-        logger.warning(f"[{login}] Ошибка проверки истории транзакций: {e}")
-        net_errors.append(f"history: {e}")
 
-    try:
-        html_licenses = await _fetch_authed_page(steam, URL_ACCOUNT_LICENSES, login=login, retries=2)
-        rows_lic = re.findall(r'<tr[^>]*>(.*?)</tr>', html_licenses, re.DOTALL | re.IGNORECASE)
+    if isinstance(res_lic, Exception):
+        logger.warning(f"[{login}] Ошибка проверки страницы лицензий: {res_lic}")
+        net_errors.append(f"licenses: {res_lic}")
+    else:
+        rows_lic = re.findall(r'<tr[^>]*>(.*?)</tr>', res_lic, re.DOTALL | re.IGNORECASE)
         for r in rows_lic:
             m_acq = re.search(r'class="[^"]*license_acquisition_col[^"]*"[^>]*>(.*?)</td>', r, re.DOTALL | re.IGNORECASE)
             acq_text = re.sub(r'<[^>]+>', ' ', m_acq.group(1)).strip() if m_acq else ''
@@ -2183,16 +2448,13 @@ async def check_account_eligibility(steam, login: str = "") -> AccountEligibilit
                     allowed=False,
                     reason=FailureReason.ACCOUNT_KEY_ACTIVATED,
                     key_activated=True,
+                    page_before=page_before,
                 )
-    except SteamSessionDropped:
-        raise
-    except Exception as e:
-        logger.warning(f"[{login}] Ошибка проверки страницы лицензий: {e}")
-        net_errors.append(f"licenses: {e}")
 
-    try:
-        html_acc = await _fetch_authed_page(steam, URL_ACCOUNT, login=login, retries=2)
-        m_bal = re.search(r'accountData\s+price[^>]*>([^<]+)<', html_acc, re.IGNORECASE)
+    if isinstance(res_acc, Exception):
+        logger.debug(f"[{login}] Ошибка проверки баланса на странице аккаунта: {res_acc}")
+    else:
+        m_bal = re.search(r'accountData\s+price[^>]*>([^<]+)<', res_acc, re.IGNORECASE)
         if m_bal:
             bal_text = m_bal.group(1).strip()
             bal_val = _parse_steam_balance(bal_text)
@@ -2203,11 +2465,8 @@ async def check_account_eligibility(steam, login: str = "") -> AccountEligibilit
                     allowed=False,
                     reason=FailureReason.ACCOUNT_FUNDED,
                     wallet_funded=True,
+                    page_before=page_before,
                 )
-    except SteamSessionDropped:
-        raise
-    except Exception as e:
-        logger.debug(f"[{login}] Ошибка проверки баланса на странице аккаунта: {e}")
 
     if net_errors:
         logger.warning(f"[{login}] Не удалось проверить пригодность аккаунта из-за сетевых ошибок: {net_errors}")
@@ -2215,10 +2474,11 @@ async def check_account_eligibility(steam, login: str = "") -> AccountEligibilit
         return AccountEligibility(
             allowed=False,
             reason=FailureReason.CHECK_FAILED,
+            page_before=page_before,
         )
 
     _log_event("account_eligibility_ok", login=login)
-    return AccountEligibility(allowed=True, reason="ok")
+    return AccountEligibility(allowed=True, reason="ok", page_before=page_before)
 
 
 async def check_account_steam_funding(steam, login: str = "") -> tuple[bool, str]:
@@ -2253,7 +2513,7 @@ class ProxyPool:
         if not proxy:
             return
         self._failures[proxy] = self._failures.get(proxy, 0) + 1
-        threshold = 2
+        threshold = 3 if len(self._proxies) <= 1 else 2
         if self._failures[proxy] >= threshold:
             try:
                 if proxy in self._proxies:
@@ -2375,28 +2635,34 @@ async def _fetch_steam_page_country(steam, base_url: str, login: str) -> str | N
         return None
 
 
-async def verify_region_change(steam, login: str, target_cc: str) -> tuple[bool, dict[str, Any]]:
+async def verify_region_change(
+    steam,
+    login: str,
+    target_cc: str,
+    initial_cc: str | None = None,
+) -> tuple[bool, dict[str, Any]]:
     target = (target_cc or "").upper()
-    _log_event("region_verify_start", login=login, target=target)
+    init_cc = (initial_cc or "").upper() or None
+    _log_event("region_verify_start", login=login, target=target, initial=init_cc)
     check_results = []
     consecutive_ok = 0
-    delays = (1.5, 2.0, 2.5, 3.0)
+    wrong_country = None
+    consecutive_wrong = 0
+    delays = (0.7, 1.0, 1.5, 2.0)
 
     for check_num, delay in enumerate(delays, 1):
         await asyncio.sleep(delay)
-        account_cc = await _fetch_steam_page_country(steam, URL_ACCOUNT, login)
-        addfunds_cc = await _fetch_steam_page_country(steam, URL_ADDFUNDS, login)
-        userdata_cc = await _fetch_steam_page_country(steam, "https://store.steampowered.com/dynamicstore/userdata/", login)
+        account_cc, addfunds_cc = await asyncio.gather(
+            _fetch_steam_page_country(steam, URL_ACCOUNT, login),
+            _fetch_steam_page_country(steam, URL_ADDFUNDS, login),
+        )
 
         is_ok = bool(account_cc and account_cc == target and addfunds_cc and addfunds_cc == target)
-        if userdata_cc and userdata_cc != target:
-            is_ok = False
 
         check_info = {
             "check": check_num,
             "account": account_cc,
             "addfunds": addfunds_cc,
-            "userdata": userdata_cc,
             "match": is_ok,
         }
         check_results.append(check_info)
@@ -2409,8 +2675,21 @@ async def verify_region_change(steam, login: str, target_cc: str) -> tuple[bool,
             status="ok" if is_ok else "fail",
             login=login,
             target=target,
-            userdata=userdata_cc,
         )
+
+        observed_wrong = account_cc if account_cc and account_cc == addfunds_cc and account_cc != target else None
+        if observed_wrong:
+            consecutive_wrong = consecutive_wrong + 1 if observed_wrong == wrong_country else 1
+            wrong_country = observed_wrong
+        else:
+            consecutive_wrong = 0
+            wrong_country = None
+        if consecutive_wrong >= 2:
+            if init_cc and wrong_country == init_cc:
+                _log_event("region_still_unchanged", level=logging.WARNING, login=login, target=target, actual=wrong_country)
+                return False, {"target": target, "checks": check_results, "reason": "unchanged", "actual": wrong_country}
+            _log_event("region_wrong_confirmed", level=logging.WARNING, login=login, target=target, actual=wrong_country)
+            return False, {"target": target, "checks": check_results, "reason": "wrong_region", "actual": wrong_country}
 
         if is_ok:
             consecutive_ok += 1
@@ -2421,7 +2700,6 @@ async def verify_region_change(steam, login: str, target_cc: str) -> tuple[bool,
                     target=target,
                     account=account_cc,
                     addfunds=addfunds_cc,
-                    userdata=userdata_cc,
                 )
                 return True, {"target": target, "checks": check_results}
         else:
@@ -2436,9 +2714,8 @@ async def verify_region_change(steam, login: str, target_cc: str) -> tuple[bool,
         check=len(check_results),
         account=last.get("account"),
         addfunds=last.get("addfunds"),
-        userdata=last.get("userdata"),
     )
-    return False, {"target": target, "checks": check_results, "reason": "mismatch"}
+    return False, {"target": target, "checks": check_results, "reason": "mismatch", "actual": last.get("account") or last.get("addfunds")}
 
 
 async def _finish_with_gifts(
@@ -2448,6 +2725,7 @@ async def _finish_with_gifts(
     refresh_token: str | None = None,
     steamid: int = 0,
     saved_cookies: dict[str, dict[str, str]] | None = None,
+    steam=None,
 ) -> AccountRegionResult:
     gift_results: list[tuple[str, bool, str]] = []
     if gift_pool is not None:
@@ -2462,102 +2740,239 @@ async def _finish_with_gifts(
                 steamid=steamid,
                 saved_cookies=saved_cookies,
             )
+            try:
+                verified, details = await verify_region_change(steam, login, new_region or "")
+            except Exception as exc:
+                _log_event("region_after_gift_check_failed", level=logging.WARNING, login=login, reason=type(exc).__name__)
+                verified, details = False, {}
+            if not verified:
+                actual = details.get("actual")
+                return AccountRegionResult(
+                    login, RegionResult.FAIL_WRONG_REGION, new_region=actual,
+                    error=f"После активации гифт-кода регион {new_region} не подтверждён (фактический: {actual or 'неизвестен'}). Нужна ручная проверка.",
+                    gift_results=gift_results, failure_reason=FailureReason.VERIFY_FAILED,
+                )
     return AccountRegionResult(login, RegionResult.OK, new_region=new_region, gift_results=gift_results)
+
+
+async def _check_steam_ip_country(proxy_url: str, timeout: float = 8.0) -> str | None:
+
+    p_url = normalize_proxy_url(proxy_url)
+    if not p_url:
+        return None
+    is_socks = p_url.lower().startswith(("socks4://", "socks4a://", "socks5://", "socks5h://"))
+    connector = None
+    if is_socks:
+        try:
+            connector = _make_socks_connector(p_url, force_close=True)
+        except Exception:
+            connector = None
+    if connector is None:
+        connector = aiohttp.TCPConnector(ssl=False)
+    proxy_arg = None if is_socks else p_url
+    try:
+        async with aiohttp.ClientSession(connector=connector) as session:
+            async with session.head(
+                "https://store.steampowered.com/",
+                proxy=proxy_arg,
+                allow_redirects=False,
+                timeout=aiohttp.ClientTimeout(total=timeout, connect=min(6.0, timeout), sock_connect=min(6.0, timeout)),
+                headers={"User-Agent": DEFAULT_STEAM_HEADERS["User-Agent"]},
+            ) as resp:
+                for sc in resp.headers.getall("Set-Cookie", []):
+                    m = re.search(r"steamCountry=([A-Za-z]{2})(?:%7C|\||;|,|\s|$)", sc, re.IGNORECASE)
+                    if m:
+                        return m.group(1).upper()
+                c_val = resp.cookies.get("steamCountry")
+                if c_val and c_val.value:
+                    m = re.match(r"([A-Za-z]{2})", str(c_val.value))
+                    if m:
+                        return m.group(1).upper()
+    except Exception:
+        pass
+    return None
 
 
 async def _region_change_core(
     steam, strategy, session_id, login: str, country_code: str,
     max_setcountry_attempts: int = 2,
+    skip_eligibility: bool = False,
 ) -> AccountRegionResult | None:
     target_cc = (country_code or "").upper()
-    eligibility = await check_account_eligibility(steam, login=login)
-    if not eligibility.allowed:
-        if eligibility.reason == FailureReason.ACCOUNT_PURCHASED:
-            err = "На аккаунте обнаружены покупки Steam. Смена региона невозможна."
-            st = RegionResult.SKIP_FIXED
-        elif eligibility.reason == FailureReason.ACCOUNT_FUNDED:
-            err = "На аккаунте обнаружено пополнение Steam Wallet. Смена региона невозможна."
-            st = RegionResult.SKIP_FIXED
-        elif eligibility.reason == FailureReason.ACCOUNT_KEY_ACTIVATED:
-            err = "На аккаунте обнаружена активация цифрового ключа Steam. Смена региона невозможна."
-            st = RegionResult.SKIP_FIXED
-        elif eligibility.reason == FailureReason.REGION_FIXED:
-            err = "Кошелёк аккаунта уже зафиксирован на другом регионе. Смена региона невозможна."
-            st = RegionResult.SKIP_FIXED
-        elif eligibility.reason == FailureReason.CHECK_FAILED:
-            err = "Не удалось получить необходимые страницы Steam для проверки аккаунта."
-            st = RegionResult.ERROR
-        else:
-            err = "Временная ошибка проверки пригодности аккаунта в Steam."
-            st = RegionResult.ERROR
-        logger.warning(f"[{login}] Проверка пригодности аккаунта не пройдена: {eligibility.reason} ({err})")
-        return AccountRegionResult(
-            login, st, error=err, failure_reason=eligibility.reason,
-        )
+    proxy = getattr(strategy, "_proxy", None)
+
+    pre_geo_task = asyncio.create_task(check_proxy(proxy, timeout=8.0, verify_steam=False)) if proxy else None
     try:
-        html_before = await _fetch_authed_page(steam, URL_ADDFUNDS, login=login, retries=2)
-        page_before = parse_store_page(html_before)
-    except SteamSessionDropped:
-        raise
-    except Exception as e:
-        logger.warning(f"[{login}] страница до смены недоступна: {e}")
-        page_before = {"country_code": None, "wallet_fixed": False}
-    current = page_before.get("country_code")
-    fixed = page_before.get("wallet_fixed")
+        if skip_eligibility:
+            page_before = None
+            logger.info(f"[{login}] Повторная попытка — пропускаем повторную проверку пригодности (уже пройдена).")
+        else:
+            eligibility = await check_account_eligibility(steam, login=login)
+            if not eligibility.allowed:
+                if eligibility.reason == FailureReason.ACCOUNT_PURCHASED:
+                    err = "На аккаунте обнаружены покупки Steam. Смена региона невозможна."
+                    st = RegionResult.SKIP_FIXED
+                elif eligibility.reason == FailureReason.ACCOUNT_FUNDED:
+                    err = "На аккаунте обнаружено пополнение Steam Wallet. Смена региона невозможна."
+                    st = RegionResult.SKIP_FIXED
+                elif eligibility.reason == FailureReason.ACCOUNT_KEY_ACTIVATED:
+                    err = "На аккаунте обнаружена активация цифрового ключа Steam. Смена региона невозможна."
+                    st = RegionResult.SKIP_FIXED
+                elif eligibility.reason == FailureReason.REGION_FIXED:
+                    err = "Кошелёк аккаунта уже зафиксирован на другом регионе. Смена региона невозможна."
+                    st = RegionResult.SKIP_FIXED
+                elif eligibility.reason == FailureReason.CHECK_FAILED:
+                    err = "Не удалось получить необходимые страницы Steam для проверки аккаунта."
+                    st = RegionResult.ERROR
+                else:
+                    err = "Временная ошибка проверки пригодности аккаунта в Steam."
+                    st = RegionResult.ERROR
+                logger.warning(f"[{login}] Проверка пригодности аккаунта не пройдена: {eligibility.reason} ({err})")
+                return AccountRegionResult(
+                    login, st, error=err, failure_reason=eligibility.reason,
+                )
+            page_before = eligibility.page_before
 
-    if fixed and current and current.upper() != target_cc:
-        return AccountRegionResult(
-            login, RegionResult.SKIP_FIXED, new_region=current,
-            error=f"Кошелёк аккаунта уже зафиксирован на регионе {current or 'другом'} (были пополнения). Смена региона невозможна.",
-            failure_reason=FailureReason.REGION_FIXED,
+        if not page_before or not page_before.get("country_code"):
+            try:
+                html_before = await _fetch_authed_page(steam, URL_ADDFUNDS, login=login, retries=2)
+                page_before = parse_store_page(html_before)
+            except SteamSessionDropped:
+                raise
+            except Exception as e:
+                logger.warning(f"[{login}] страница до смены недоступна: {e}")
+                page_before = page_before or {"country_code": None, "wallet_fixed": False, "wallet_currency": None, "wallet_balance": 0}
+        current = page_before.get("country_code")
+        fixed = page_before.get("wallet_fixed")
+        logger.info(
+            f"[{login}] Пригодность OK | текущий регион: {current or '?'} | "
+            f"wallet_currency={page_before.get('wallet_currency')} | wallet_balance={page_before.get('wallet_balance', 0)}"
         )
 
-    if current and current.upper() == target_cc:
-        logger.info(f"[{login}] Страница addfunds уже показывает {target_cc}, выполняем финальную проверку...")
-        already_verified, _ = await verify_region_change(steam, login, target_cc)
-        if already_verified:
-            logger.info(f"[{login}] Регион {target_cc} уже надёжно установлен и подтверждён")
-            return AccountRegionResult(login, RegionResult.OK, new_region=target_cc)
-        logger.info(f"[{login}] Регион {target_cc} не подтверждён на account/, продолжаем процедуру смены...")
-
-    last_verify_error = ""
-    attempts_limit = max(1, max_setcountry_attempts)
-    for attempt in range(1, attempts_limit + 1):
-        logger.info(f"[{login}] Выполняем setcountry для целевого региона {target_cc} (попытка {attempt}/{attempts_limit})...")
-        set_ok = await _net(set_country_raw, strategy, target_cc, session_id, label=login)
-        if not set_ok:
-            logger.warning(f"[{login}] Запрос setcountry завершился ошибкой (не 2xx) на попытке {attempt}/{attempts_limit}")
-            if attempt < attempts_limit:
-                await asyncio.sleep(2.0)
-                continue
+        if fixed and current and current.upper() != target_cc:
             return AccountRegionResult(
-                login, RegionResult.FAIL_CHANGE,
-                error=f"Steam отклонил запрос setcountry (HTTP статус ошибки) для региона {target_cc}",
-                failure_reason=FailureReason.STEAM_TEMP_ERROR,
+                login, RegionResult.SKIP_FIXED, new_region=current,
+                error=f"Кошелёк аккаунта уже зафиксирован на регионе {current or 'другом'} (были пополнения). Смена региона невозможна.",
+                failure_reason=FailureReason.REGION_FIXED,
             )
 
-        wallet_resp = await _net(trigger_wallet_raw, strategy, session_id, label=login)
-        logger.info(f"[{login}] fake redeem probe ответ Steam: {wallet_resp!r}")
+        if current and current.upper() == target_cc:
+            logger.info(f"[{login}] Страница addfunds уже показывает {target_cc}, выполняем финальную проверку...")
+            already_verified, _ = await verify_region_change(steam, login, target_cc, initial_cc=None)
+            if already_verified:
+                logger.info(f"[{login}] Регион {target_cc} уже надёжно установлен и подтверждён")
+                return AccountRegionResult(login, RegionResult.OK, new_region=target_cc)
+            logger.info(f"[{login}] Регион {target_cc} не подтверждён на account/, продолжаем процедуру смены...")
 
-        verified, v_info = await verify_region_change(steam, login, target_cc)
-        if verified:
-            logger.info(f"[{login}] Регион Steam успешно изменён на {target_cc} и подтверждён проверкой (попытка {attempt}/{attempts_limit})")
-            return AccountRegionResult(login, RegionResult.OK, new_region=target_cc)
+        last_verify_error = ""
+        last_actual: str | None = None
+        attempts_limit = max(1, max_setcountry_attempts)
+        for attempt in range(1, attempts_limit + 1):
+            if proxy:
+                if attempt == 1 and pre_geo_task is not None:
+                    geo_ok, proxy_cc = await pre_geo_task
+                    pre_geo_task = None
+                else:
+                    geo_ok, proxy_cc = await check_proxy(proxy, timeout=8.0, verify_steam=False)
+                if not geo_ok:
+                    await asyncio.sleep(0.5)
+                    geo_ok, proxy_cc = await check_proxy(proxy, timeout=8.0, verify_steam=False)
+                if not geo_ok:
+                    steam_geo_cc = await _check_steam_ip_country(proxy, timeout=6.0)
+                    if steam_geo_cc:
+                        geo_ok, proxy_cc = True, steam_geo_cc
+                if not geo_ok:
+                    _log_event("region_proxy_geo_timeout", level=logging.WARNING, login=login, target=target_cc, err=proxy_cc)
+                    return AccountRegionResult(
+                        login, RegionResult.FAIL_SESSION,
+                        error=f"Таймаут проверки гео прокси перед сменой ({proxy_cc}). Повторяем на новом подключении...",
+                        failure_reason=FailureReason.PROXY_TIMEOUT,
+                    )
+                if proxy_cc != target_cc:
 
-        last_verify_error = v_info.get("reason", "mismatch")
-        logger.warning(f"[{login}] Проверка региона {target_cc} не подтвердилась на попытке {attempt}/{attempts_limit}: {last_verify_error}")
-        if attempt < attempts_limit:
-            await asyncio.sleep(2.0)
+                    steam_geo_cc = await _check_steam_ip_country(proxy, timeout=6.0)
+                    if steam_geo_cc == target_cc:
+                        _log_event("region_proxy_verified_via_steam", login=login, target=target_cc, geo_api=proxy_cc, steam_geo=steam_geo_cc)
+                        proxy_cc = steam_geo_cc
+                if proxy_cc != target_cc:
+                    _log_event("region_proxy_blocked", level=logging.WARNING, login=login, target=target_cc, actual=proxy_cc)
+                    if attempt < attempts_limit:
+                        logger.warning(f"[{login}] Прокси выдал регион {proxy_cc} вместо {target_cc} (попытка {attempt}/{attempts_limit}), ждём ротацию...")
+                        await asyncio.sleep(1.0)
+                        continue
+                    return AccountRegionResult(
+                        login, RegionResult.FAIL_PROXY,
+                        error=f"Регион прокси не подтверждён: заказан {target_cc}, определён {proxy_cc}. Запрос смены не отправлен.",
+                        failure_reason=FailureReason.VERIFY_FAILED,
+                    )
+                _log_event("region_proxy_verified", login=login, target=target_cc, actual=proxy_cc)
 
-    err_msg = (
-        f"Steam не применил смену региона на {target_cc}: "
-        f"проверка страниц account/ и addfunds не подтвердила целевой регион после {attempts_limit} попыток"
-    )
-    logger.warning(f"[{login}] {err_msg}")
-    return AccountRegionResult(
-        login, RegionResult.FAIL_VERIFY_REGION, error=err_msg,
-        failure_reason=FailureReason.VERIFY_FAILED,
-    )
+            if attempt >= 2:
+
+                try:
+                    await _fetch_authed_page(steam, URL_CART, login=login, retries=1)
+                    fresh_sid = str(strategy.cookies("store.steampowered.com").get("sessionid") or "").strip()
+                    if fresh_sid:
+                        session_id = fresh_sid
+                except SteamSessionDropped:
+                    raise
+                except Exception as _cart_e:
+                    logger.debug(f"[{login}] cart refresh перед попыткой {attempt}: {_cart_e}")
+
+            logger.info(f"[{login}] Выполняем setcountry для целевого региона {target_cc} (попытка {attempt}/{attempts_limit})...")
+            set_ok = await _net(set_country_raw, strategy, target_cc, session_id, label=login)
+            if not set_ok:
+                logger.warning(f"[{login}] Запрос setcountry не принят Steam на попытке {attempt}/{attempts_limit}")
+                if attempt < attempts_limit:
+                    await asyncio.sleep(1.2)
+                    continue
+                return AccountRegionResult(
+                    login, RegionResult.FAIL_CHANGE,
+                    error=f"Steam отклонил запрос setcountry для региона {target_cc}",
+                    failure_reason=FailureReason.STEAM_TEMP_ERROR,
+                )
+
+            wallet_resp = await _net(trigger_wallet_raw, strategy, session_id, label=login)
+            logger.info(f"[{login}] fake redeem probe ответ Steam: {wallet_resp!r}")
+
+            verified, v_info = await verify_region_change(steam, login, target_cc, initial_cc=current)
+            if verified:
+                logger.info(f"[{login}] Регион Steam успешно изменён на {target_cc} и подтверждён проверкой (попытка {attempt}/{attempts_limit})")
+                return AccountRegionResult(login, RegionResult.OK, new_region=target_cc)
+
+            if v_info.get("reason") == "wrong_region":
+                actual = v_info.get("actual")
+                return AccountRegionResult(
+                    login, RegionResult.FAIL_WRONG_REGION, new_region=actual,
+                    error=f"Несовпадение региона: заказан {target_cc}, Steam показывает {actual}. Автоматические попытки остановлены.",
+                    failure_reason=FailureReason.VERIFY_FAILED,
+                )
+            last_actual = v_info.get("actual") or last_actual
+            last_verify_error = v_info.get("reason", "mismatch")
+            logger.warning(
+                f"[{login}] Проверка региона {target_cc} не подтвердилась на попытке {attempt}/{attempts_limit}: "
+                f"{last_verify_error} (фактический: {last_actual or '?'})"
+            )
+            if attempt < attempts_limit:
+                await asyncio.sleep(1.2)
+
+        actual_note = f" (Steam по-прежнему показывает {last_actual})" if last_actual else ""
+        err_msg = (
+            f"Steam не применил смену региона на {target_cc}{actual_note}: "
+            f"возможно, на аккаунте действует ограничение смены региона (3 месяца) или Steam отклонил смену через прокси"
+        )
+        logger.warning(f"[{login}] {err_msg}")
+        return AccountRegionResult(
+            login, RegionResult.FAIL_VERIFY_REGION, new_region=last_actual, error=err_msg,
+            failure_reason=FailureReason.VERIFY_FAILED,
+        )
+    finally:
+        if pre_geo_task is not None and not pre_geo_task.done():
+            pre_geo_task.cancel()
+            try:
+                await pre_geo_task
+            except (asyncio.CancelledError, Exception):
+                pass
 
 
 async def _ensure_steam_authorized_without_reprompt(
@@ -2568,6 +2983,7 @@ async def _ensure_steam_authorized_without_reprompt(
     saved_cookies: dict[str, dict[str, str]] | None,
     force_refinalize: bool = False,
 ) -> tuple[bool, dict[str, dict[str, str]] | None]:
+
     if saved_refresh_token and hasattr(steam, "finalize_from_refresh_token"):
         try:
             logger.info(f"[{login}] Восстанавливаем сессию Steam по сохранённому refresh_token (без повторного Guard-кода)...")
@@ -2621,14 +3037,18 @@ async def process_one_account(
             max_attempts = max(1, max_attempts_override)
         else:
             proxy_count = max(1, proxy_pool.total_configured)
-            max_attempts = min(REGION_MAX_TOTAL_ATTEMPTS, max(2, proxy_count * REGION_ATTEMPTS_PER_PROXY))
+            max_attempts = min(REGION_MAX_TOTAL_ATTEMPTS, max(3, proxy_count * REGION_ATTEMPTS_PER_PROXY))
         last_status = RegionResult.FAIL_CHANGE
         last_error: str | None = None
         guard_rejections = 0
         guard_reject_limit = 3
         reuse_proxy_on_guard = False
+        tried_alt_scheme = False
+        eligibility_passed = False
+        verify_fail_count = 0
         proxy = None
         attempt = 0
+
 
         saved_refresh_token: str | None = None
         saved_steamid: int = 0
@@ -2671,9 +3091,19 @@ async def process_one_account(
                 _log_event("account_proxy_exhausted", level=logging.WARNING, login=login, reason="pool_empty")
                 last_status, last_error = RegionResult.FAIL_SESSION, "Все прокси недоступны (исключены из пула)"
                 break
-            masked_px = _mask_proxy(proxy)
+            effective_proxy = _apply_preferred_proxy_scheme(proxy)
+            if (
+                attempt > 1
+                and not tried_alt_scheme
+                and last_status in (RegionResult.FAIL_CHANGE, RegionResult.FAIL_VERIFY_REGION, RegionResult.FAIL_SESSION, RegionResult.FAIL_PROXY)
+            ):
+                tried_alt_scheme = True
+                alt_proxy = await _probe_alternate_proxy_scheme(effective_proxy, country_code, timeout=10.0)
+                if alt_proxy:
+                    effective_proxy = alt_proxy
+            masked_px = _mask_proxy(effective_proxy)
             _log_event("account_attempt", login=login, attempt=attempt, max=max_attempts, proxy=masked_px)
-            strategy = ProxyRequestStrategy(proxy)
+            strategy = ProxyRequestStrategy(effective_proxy)
             steam = None
             try:
                 if manual_mode:
@@ -2706,6 +3136,7 @@ async def process_one_account(
                             last_status, last_error = RegionResult.FAIL_SESSION, str(_rest_err)
                             await asyncio.sleep(1.5)
                             continue
+
                         logger.warning(f"[{login}] Не удалось восстановить сессию, потребуется повторный вход: {_rest_err}")
                         saved_refresh_token = None
                         saved_cookies = None
@@ -2725,6 +3156,7 @@ async def process_one_account(
                         )
                     except GuardCodeRejected as e:
                         if manual_mode:
+
                             return AccountRegionResult(
                                 login, RegionResult.FAIL_WRONG_GUARD,
                                 error="Неверный/просроченный Guard-код (исчерпаны попытки ввода)",
@@ -2742,6 +3174,7 @@ async def process_one_account(
                         reuse_proxy_on_guard = True
                         continue
                     except Exception as e:
+
                         if getattr(steam, "refresh_token", None):
                             saved_refresh_token = steam.refresh_token
                             saved_steamid = getattr(steam, "_steamid", 0) or saved_steamid
@@ -2806,6 +3239,7 @@ async def process_one_account(
                         last_status, last_error = RegionResult.FAIL_SESSION, msg
                         continue
 
+
                 if getattr(steam, "refresh_token", None):
                     saved_refresh_token = steam.refresh_token
                 if getattr(steam, "_steamid", 0):
@@ -2833,23 +3267,47 @@ async def process_one_account(
                         await asyncio.sleep(2.0)
                         continue
 
+                inner_attempts = 2 if (attempt == 1 and verify_fail_count == 0) else 1
                 result = await _region_change_core(
-                    steam, strategy, session_id, login, country_code, max_setcountry_attempts=2
+                    steam, strategy, session_id, login, country_code,
+                    max_setcountry_attempts=inner_attempts,
+                    skip_eligibility=eligibility_passed,
                 )
                 if result is None:
                     continue
+                if result.status not in (RegionResult.SKIP_FIXED, RegionResult.ERROR):
+                    eligibility_passed = True
                 if result.status in (RegionResult.OK, RegionResult.ALREADY):
+                    result = _guard_order_result(result, country_code.upper(), "core_login")
+                    if not result.is_success:
+                        return result
                     return await _finish_with_gifts(
                         login, result.new_region, strategy, session_id, proxy_pool,
                         gift_pool, password, shared_secret, guard_provider,
                         refresh_token=saved_refresh_token,
                         steamid=saved_steamid,
                         saved_cookies=saved_cookies,
+                        steam=steam,
                     )
-                if result.status in (RegionResult.FAIL_CHANGE, RegionResult.FAIL_VERIFY_REGION):
+                if result.status == RegionResult.FAIL_PROXY:
                     last_status = result.status
                     last_error = result.error
+                    if len(proxy_pool) > 1:
+                        proxy_pool.ban(proxy)
                     _log_event("account_region_attempt_failed", level=logging.WARNING, login=login, status=result.status, error=result.error)
+                    await asyncio.sleep(1.0)
+                    continue
+                if result.status in (RegionResult.FAIL_CHANGE, RegionResult.FAIL_VERIFY_REGION, RegionResult.FAIL_SESSION):
+                    last_status = result.status
+                    last_error = result.error
+                    if result.status == RegionResult.FAIL_VERIFY_REGION:
+                        verify_fail_count += 1
+                        force_refinalize_next = True
+                    _log_event("account_region_attempt_failed", level=logging.WARNING, login=login, status=result.status, error=result.error)
+                    if result.status == RegionResult.FAIL_VERIFY_REGION and verify_fail_count >= 2 and proxy_pool.total_configured <= 1:
+                        logger.warning(f"[{login}] Steam повторно не применил смену региона на {country_code} — останавливаем лишние повторы.")
+                        break
+                    await asyncio.sleep(1.0)
                     continue
                 if result.status == RegionResult.ERROR and result.failure_reason == FailureReason.CHECK_FAILED:
                     last_status = RegionResult.FAIL_SESSION
@@ -2908,7 +3366,7 @@ async def process_one_account(
             fail_rsn = FailureReason.STEAM_RATE_LIMIT
         elif last_status == RegionResult.FAIL_TEMP_ERROR:
             fail_rsn = FailureReason.STEAM_TEMP_ERROR
-        elif last_status == RegionResult.FAIL_VERIFY_REGION:
+        elif last_status in (RegionResult.FAIL_VERIFY_REGION, RegionResult.FAIL_PROXY):
             fail_rsn = FailureReason.VERIFY_FAILED
         elif last_status == RegionResult.FAIL_WRONG_GUARD:
             fail_rsn = FailureReason.WRONG_GUARD
@@ -2953,7 +3411,8 @@ async def process_one_account_qr(
             return AccountRegionResult(order_id or "(qr)", RegionResult.FAIL_SESSION,
                                        error=last_err or "Все прокси недоступны (исключены из пула)",
                                        failure_reason=FailureReason.PROXY_EXHAUSTED)
-        strategy = ProxyRequestStrategy(proxy)
+        effective_qr_proxy = _apply_preferred_proxy_scheme(proxy)
+        strategy = ProxyRequestStrategy(effective_qr_proxy)
         steam = QRSteam(login="qr_session", password="", request_strategy=strategy)
         try:
             account = await steam.login_via_qr(
@@ -2980,6 +3439,7 @@ async def process_one_account_qr(
             await strategy.close()
             return AccountRegionResult(order_id or "(qr)", RegionResult.SKIPPED, error=str(e), failure_reason=FailureReason.QR_TIMEOUT)
         except Exception as e:
+
             if getattr(steam, "refresh_token", None):
                 saved_refresh_token = steam.refresh_token
                 saved_steamid = getattr(steam, "_steamid", 0) or 0
@@ -3038,6 +3498,8 @@ async def process_one_account_qr(
     login = account or order_id or "(qr)"
     post_qr_attempts = 3
     last_qr_res: AccountRegionResult | None = None
+    qr_eligibility_passed = False
+    qr_verify_fail_count = 0
 
     for post_try in range(1, post_qr_attempts + 1):
         if cancel_event and cancel_event.is_set():
@@ -3057,7 +3519,12 @@ async def process_one_account_qr(
                     error="Все прокси недоступны после QR-входа",
                     failure_reason=FailureReason.PROXY_EXHAUSTED,
                 )
-            strategy = ProxyRequestStrategy(backup_proxy)
+            effective_backup_proxy = _apply_preferred_proxy_scheme(backup_proxy)
+            if post_try == 2:
+                alt_backup = await _probe_alternate_proxy_scheme(effective_backup_proxy, country_code, timeout=10.0)
+                if alt_backup:
+                    effective_backup_proxy = alt_backup
+            strategy = ProxyRequestStrategy(effective_backup_proxy)
             steam = QRSteam(login="qr_session", password="", request_strategy=strategy)
             try:
                 ok_rest, saved_cookies = await _ensure_steam_authorized_without_reprompt(
@@ -3086,11 +3553,23 @@ async def process_one_account_qr(
                 session_id = await _net(steam.sessionid, "store.steampowered.com", label=login)
             except Exception:
                 session_id = await _ensure_session_cookie(strategy, "store.steampowered.com")
-            result = await _region_change_core(steam, strategy, session_id, login, country_code, max_setcountry_attempts=2)
+            qr_inner_attempts = 2 if (post_try == 1 and qr_verify_fail_count == 0) else 1
+            result = await _region_change_core(
+                steam, strategy, session_id, login, country_code,
+                max_setcountry_attempts=qr_inner_attempts,
+                skip_eligibility=qr_eligibility_passed,
+            )
             if result is None:
                 last_qr_res = AccountRegionResult(login, RegionResult.FAIL_CHANGE, error="регион не применился — повторите вход по QR")
                 continue
+            if result.status not in (RegionResult.SKIP_FIXED, RegionResult.ERROR):
+                qr_eligibility_passed = True
             if result.status in (RegionResult.OK, RegionResult.ALREADY):
+                result = _guard_order_result(result, country_code.upper(), "core_qr")
+                if not result.is_success:
+                    await strategy.close()
+                    strategy = None
+                    return result
                 try:
                     return await _finish_with_gifts(
                         login, result.new_region, strategy, session_id, proxy_pool,
@@ -3098,12 +3577,19 @@ async def process_one_account_qr(
                         refresh_token=saved_refresh_token,
                         steamid=saved_steamid,
                         saved_cookies=saved_cookies,
+                        steam=steam,
                     )
                 finally:
                     await strategy.close()
                     strategy = None
-            if result.status in (RegionResult.FAIL_CHANGE, RegionResult.FAIL_VERIFY_REGION) and saved_refresh_token and post_try < post_qr_attempts:
+            if result.status in (RegionResult.FAIL_CHANGE, RegionResult.FAIL_VERIFY_REGION, RegionResult.FAIL_SESSION, RegionResult.FAIL_PROXY) and saved_refresh_token and post_try < post_qr_attempts:
                 last_qr_res = result
+                if result.status == RegionResult.FAIL_VERIFY_REGION:
+                    qr_verify_fail_count += 1
+                    if qr_verify_fail_count >= 2 and proxy_pool.total_configured <= 1:
+                        await strategy.close()
+                        strategy = None
+                        return result
                 logger.warning(f"[{login}] QR-смена региона не подтвердилась (попытка {post_try}/{post_qr_attempts}), пробуем резервный прокси по refresh_token...")
                 continue
             await strategy.close()
@@ -3586,6 +4072,30 @@ DEFAULT_BUYER_MESSAGES: dict[str, str] = {
         "Вы выбрали авторизацию по QR-коду. 📷\n\n"
         "⚠️ Напишите + в чат, когда будете готовы открыть мобильное приложение Steam (Steam Guard → Сканер) и отсканировать код."
     ),
+    "welcome_multi_menu": (
+        "🎉 Оплата прошла успешно! В вашем заказе #{order_id} — {total_accounts} шт. (смена региона на {country_name}).\n\n"
+        "Пришлите логин и пароль одного аккаунта или сразу несколько аккаунтов списком (каждый с новой строки в формате логин:пароль):\n"
+        "1️⃣ По Логину и Паролю — отправьте данные сразу или напишите цифру 1\n"
+        "2️⃣ По QR-коду (аккаунты по очереди) — напишите цифру 2\n\n"
+        "ℹ️ Если что-то пошло не так — напишите «заново» или «-», чтобы начать сначала."
+    ),
+    "welcome_multi": (
+        "🎉 В вашем заказе #{order_id} — {total_accounts} шт. (смена региона на {country_name}).\n\n"
+        "Пожалуйста, пришлите логин и пароль одного аккаунта или сразу несколько аккаунтов (до {remaining_accounts} шт.) в формате:\n"
+        "логин:пароль\n"
+        "логин2:пароль2\n\n"
+        "Также можно отправлять логин и пароль по одному аккаунту."
+    ),
+    "multi_account_done": (
+        "✅ Аккаунт {done_count}/{total_accounts} ({login}) успешно переведён на {country_name}!\n\n"
+        "Осталось аккаунтов в заказе: {remaining_accounts} шт.\n"
+        "Пришлите логин и пароль следующего аккаунта (или сразу оставшиеся {remaining_accounts} шт. в формате логин:пароль), либо напишите «2» для входа по QR-коду."
+    ),
+    "multi_all_done": (
+        "🎉 Все аккаунты ({total_accounts}/{total_accounts}) успешно переведены на {country_name}!\n\n"
+        "Обработанные аккаунты:\n{accounts_list}\n\n"
+        "Спасибо за покупку! Пожалуйста, подтвердите выполнение заказа на FunPay и оставьте отзыв ⭐⭐⭐⭐⭐"
+    ),
 }
 
 _LEGACY_BUYER_MESSAGE_DEFAULTS: dict[str, str] = {
@@ -3605,6 +4115,10 @@ _LEGACY_BUYER_MESSAGE_DEFAULTS: dict[str, str] = {
 BUYER_MESSAGE_LABELS: dict[str, str] = {
     "welcome_menu": "🎉 Выбор способа входа (1 или 2)",
     "welcome": "🔹 Шаг 1: Запрос логина (или по цифре 1)",
+    "welcome_multi_menu": "📦 Несколько шт.: выбор способа входа",
+    "welcome_multi": "📦 Несколько шт.: запрос одного или нескольких аккаунтов",
+    "multi_account_done": "📦 Несколько шт.: аккаунт готов (запрос следующего)",
+    "multi_all_done": "🎉 Несколько шт.: все аккаунты готовы",
     "ask_password": "🔑 Шаг 2: Запрос пароля",
     "qr_ready_prompt": "📷 Готовность к QR (запрос +)",
     "welcome_qr": "🛑 Инструкция к QR-коду (с фото)",
@@ -3634,6 +4148,10 @@ BUYER_MESSAGE_LABELS: dict[str, str] = {
 BUYER_MESSAGE_HINTS: dict[str, str] = {
     "welcome_menu": "Переменные: <code>{buyer_username}</code>, <code>{country_name}</code>, <code>{order_id}</code>",
     "welcome": "Переменные: <code>{buyer_username}</code>, <code>{country_name}</code>, <code>{order_id}</code>",
+    "welcome_multi_menu": "Переменные: <code>{buyer_username}</code>, <code>{country_name}</code>, <code>{order_id}</code>, <code>{total_accounts}</code>, <code>{remaining_accounts}</code>",
+    "welcome_multi": "Переменные: <code>{buyer_username}</code>, <code>{country_name}</code>, <code>{order_id}</code>, <code>{total_accounts}</code>, <code>{remaining_accounts}</code>",
+    "multi_account_done": "Переменные: <code>{login}</code>, <code>{country_name}</code>, <code>{order_id}</code>, <code>{done_count}</code>, <code>{total_accounts}</code>, <code>{remaining_accounts}</code>",
+    "multi_all_done": "Переменные: <code>{country_name}</code>, <code>{order_id}</code>, <code>{total_accounts}</code>, <code>{accounts_list}</code>",
     "qr_ready_prompt": "Переменные: <code>{buyer_username}</code>, <code>{country_name}</code>, <code>{order_id}</code>",
     "welcome_qr_choice": "Переменные: <code>{buyer_username}</code>, <code>{country_name}</code>, <code>{order_id}</code>",
     "welcome_qr_only": "Переменные: <code>{buyer_username}</code>, <code>{country_name}</code>, <code>{order_id}</code>",
@@ -3687,6 +4205,10 @@ def _render_buyer_msg(key: str, **kwargs) -> str:
         "reason": "ошибка смены региона",
         "guard_destination": "На ваш мобильный Guard или почту отправлен проверочный код.",
         "challenge_url": "",
+        "total_accounts": 1,
+        "remaining_accounts": 1,
+        "done_count": 0,
+        "accounts_list": "",
     }
     merged_kwargs = {**defaults, **kwargs}
     try:
@@ -4617,6 +5139,7 @@ def _test_lot_proxies_worker(chat_id, lot_id: str, message_id=None):
     lots = _get_lots_dict(cfg)
     lot = lots.get(str(lot_id)) or {}
     proxies = lot.get("proxies", [])
+    expected_cc = str(lot.get("country", "") or "").strip().upper()
     if not proxies:
         _tg_edit(chat_id, message_id, f"⚠️ У лота #{lot_id} нет привязанных прокси.", _make_kb([[("◀️ Назад", f"src_lot_px_menu:{lot_id}")]]))
         return
@@ -4627,33 +5150,40 @@ def _test_lot_proxies_worker(chat_id, lot_id: str, message_id=None):
     async def _test():
         details = []
         alive = 0
+        wrong_geo = 0
         dead = 0
         sem = asyncio.Semaphore(5)
         async def _check(p):
-            nonlocal alive, dead
+            nonlocal alive, wrong_geo, dead
             clean_p = _mask_proxy(p)
             async with sem:
-                ok, diag = await check_proxy(p, timeout=8.0)
+                ok, diag = await check_proxy(p, timeout=12.0)
                 if ok:
-                    alive += 1
-                    details.append(f"🟢 <code>{clean_p}</code> → {diag} (Steam OK)")
-                    _log_event("lot_proxy_test", status="ok", lot_id=lot_id, proxy=clean_p, diag=diag)
+                    if expected_cc and diag.upper() != expected_cc:
+                        wrong_geo += 1
+                        details.append(f"⚠️ <code>{clean_p}</code> → {diag} (не совпадает с {expected_cc}!)")
+                        _log_event("lot_proxy_test", level=logging.WARNING, status="wrong_geo", lot_id=lot_id, proxy=clean_p, diag=diag, expected=expected_cc)
+                    else:
+                        alive += 1
+                        details.append(f"🟢 <code>{clean_p}</code> → {diag} (Steam OK)")
+                        _log_event("lot_proxy_test", status="ok", lot_id=lot_id, proxy=clean_p, diag=diag)
                 else:
                     dead += 1
                     details.append(f"🔴 <code>{clean_p}</code> → {diag}")
                     _log_event("lot_proxy_test", level=logging.WARNING, status="fail", lot_id=lot_id, proxy=clean_p, diag=diag)
         await asyncio.gather(*[_check(p) for p in proxies])
-        return alive, dead, details
+        return alive, wrong_geo, dead, details
     try:
-        alive, dead, details = loop.run_until_complete(_test())
-        _log_event("lot_proxy_summary", lot_id=lot_id, total=len(proxies), alive=alive, dead=dead)
+        alive, wrong_geo, dead, details = loop.run_until_complete(_test())
+        _log_event("lot_proxy_summary", lot_id=lot_id, total=len(proxies), alive=alive, wrong_geo=wrong_geo, dead=dead)
         det_str = "\n".join(details[:10])
         if len(details) > 10:
             det_str += f"\n<i>... и ещё {len(details) - 10} прокси</i>"
+        wrong_geo_line = f"\n• Другой регион (≠ {expected_cc}): <b>⚠️ {wrong_geo}</b>" if wrong_geo else ""
         res_text = (
-            f"🧪 <b>Результаты тестирования прокси лота #{lot_id}:</b>\n\n"
+            f"🧪 <b>Результаты тестирования прокси лота #{lot_id} ({expected_cc}):</b>\n\n"
             f"• Всего проверено: <b>{len(proxies)}</b>\n"
-            f"• Живые (Steam доступен): <b>🟢 {alive}</b>\n"
+            f"• Живые ({expected_cc}, Steam OK): <b>🟢 {alive}</b>{wrong_geo_line}\n"
             f"• Недоступны / ошибки: <b>🔴 {dead}</b>\n\n"
             f"<b>Статус по прокси:</b>\n{det_str}"
         )
@@ -4692,29 +5222,20 @@ def _handle_auto_lots_2044(chat_id, message_id=None):
             cfg = _load_config()
             lots = _get_lots_dict(cfg)
             added_cnt = 0
+            updated_cnt = 0
             already_cnt = 0
             for l in found_lots:
                 lid = str(getattr(l, 'id', '') or '')
                 if not lid:
                     continue
+                title = str(getattr(l, 'description', None) or getattr(l, 'title', None) or f"Лот {lid}")
                 if lid in lots:
                     already_cnt += 1
+                    if title and title != f"Лот {lid}" and lots[lid].get("title") != title:
+                        lots[lid]["title"] = title
+                        updated_cnt += 1
                     continue
-                title = str(getattr(l, 'description', None) or getattr(l, 'title', None) or f"Лот {lid}")
-                t_low = title.lower()
-                cc = "KZ"
-                if any(k in t_low for k in ["казахстан", "тенге", " kz", "(kz)"]):
-                    cc = "KZ"
-                elif any(k in t_low for k in ["турци", "лир", " tr", "(tr)"]):
-                    cc = "TR"
-                elif any(k in t_low for k in ["украин", "гривн", " ua", "(ua)"]):
-                    cc = "UA"
-                elif any(k in t_low for k in ["росси", "рубл", " ru", "(ru)"]):
-                    cc = "RU"
-                elif any(k in t_low for k in ["сша", "доллар", " us", "(us)", "usa"]):
-                    cc = "US"
-                elif any(k in t_low for k in ["аргентин", "песо", " ar", "(ar)"]):
-                    cc = "AR"
+                cc = _detect_country_from_text(title) or "KZ"
                 lots[lid] = {
                     "id": lid,
                     "title": title,
@@ -4725,11 +5246,12 @@ def _handle_auto_lots_2044(chat_id, message_id=None):
                 added_cnt += 1
             cfg["lots"] = lots
             _save_config(cfg)
+            upd_line = f"\n• Обновлено названий: <b>{updated_cnt} шт.</b>" if updated_cnt else ""
             msg = (
                 f"✅ <b>Автодобавление лотов (кат. 2044) завершено!</b>\n\n"
                 f"• Найдено лотов: <b>{len(found_lots)} шт.</b>\n"
                 f"• Добавлено новых: <b>{added_cnt} шт.</b>\n"
-                f"• Уже было в плагине: <b>{already_cnt} шт.</b>"
+                f"• Уже было в плагине: <b>{already_cnt} шт.</b>{upd_line}"
             )
             _tg_edit(chat_id, message_id, msg, _make_kb([[("⭐ Открыть список лотов", "src_lots_menu")]]))
         except Exception as e:
@@ -4793,7 +5315,7 @@ def _test_proxies_worker(chat_id, message_id=None):
             nonlocal alive, dead
             clean_p = _mask_proxy(p)
             async with sem:
-                ok, diag = await check_proxy(p, timeout=8.0)
+                ok, diag = await check_proxy(p, timeout=12.0)
                 if ok:
                     alive += 1
                     details.append(f"🟢 <code>{clean_p}</code> → {diag} (Steam OK)")
@@ -5279,6 +5801,9 @@ def _cb_router(call):
         lots = _get_lots_dict(cfg)
         if lid in lots:
             lots[lid]["country"] = cc
+            fresh_title = _fetch_funpay_lot_title(lid)
+            if fresh_title:
+                lots[lid]["title"] = fresh_title
             cfg["lots"] = lots
             _save_config(cfg)
         _open_lot_card(chat_id, lid, message_id)
@@ -5454,7 +5979,7 @@ def _handle_waiting_message(message):
             _tg_send(chat_id, "⚠️ Код страны должен состоять ровно из 2 букв (например KZ, US, RU). Выберите кнопку или введите 2 буквы:")
     elif action == "wiz_step3_proxy":
         lower_t = text.lower()
-        if any(w in lower_t for w in ["нет", "нету", "no", "none", "-", "отсутствует"]):
+        if lower_t in {"нет", "нету", "no", "none", "-", "отсутствует"}:
             _tg_send(chat_id, "⚠️ <b>Для добавления лота необходим прокси!</b>\n\nБез прокси смена региона Steam невозможна. Отправьте хотя бы один рабочий прокси под этот регион или нажмите «Отмена».")
             return
         new_p = parse_proxies(text)
@@ -5518,6 +6043,9 @@ def _handle_waiting_message(message):
             lots = _get_lots_dict(cfg)
             if lid in lots:
                 lots[lid]["country"] = cc
+                fresh_title = _fetch_funpay_lot_title(lid)
+                if fresh_title:
+                    lots[lid]["title"] = fresh_title
                 cfg["lots"] = lots
                 _save_config(cfg)
                 _tg_send(chat_id, f"✅ Страна для лота #{lid} изменена на <b>{_country_display(cc)}</b>.")
@@ -5767,16 +6295,296 @@ def _extract_creds_from_text(text: str) -> tuple[str, str] | None:
     txt = (text or "").strip()
     if not txt:
         return None
-    if ":" in txt:
-        parts = txt.split(":", 1)
-        p0, p1 = parts[0].strip(), parts[1].strip()
+
+    m_labeled = re.search(
+        r'(?<!\w)(?:логин|login|аккаунт|account|user(?:name)?)\s*[:=\-]\s*(\S+)\s+(?:пароль|pass(?:word)?|pwd)\s*[:=\-]\s*(\S+)',
+        txt,
+        re.IGNORECASE,
+    )
+    if m_labeled:
+        p0, p1 = m_labeled.group(1).strip(), m_labeled.group(2).strip()
         if _is_valid_steam_login(p0) and p1:
             return (p0, p1)
+
+    if ":" in txt:
+        first_line = txt.splitlines()[0].strip()
+        parts = first_line.split(":", 1)
+        p0, p1 = parts[0].strip(), parts[1].strip()
+        if _is_valid_steam_login(p0) and p1 and not re.search(r'(?<!\w)(?:пароль|pass(?:word)?)\s*:', p1, re.IGNORECASE):
+            return (p0, p1)
+
     if "\n" in txt:
         lines = [l.strip() for l in txt.splitlines() if l.strip()]
-        if len(lines) >= 2 and _is_valid_steam_login(lines[0]) and lines[1]:
-            return (lines[0], lines[1])
+        if len(lines) >= 2:
+            l0 = re.sub(r'^(?:логин|login|аккаунт|account|user(?:name)?)\s*[:=\-]\s*', '', lines[0], flags=re.IGNORECASE).strip()
+            l1 = re.sub(r'^(?:пароль|pass(?:word)?|pwd)\s*[:=\-]\s*', '', lines[1], flags=re.IGNORECASE).strip()
+            if _is_valid_steam_login(l0) and l1:
+                return (l0, l1)
+
+    ws_parts = txt.split()
+    if len(ws_parts) == 2 and _is_valid_steam_login(ws_parts[0]) and ws_parts[1]:
+        try:
+            ws_parts[1].encode('ascii')
+            if ws_parts[0].lower() not in ("qr", "login", "pass", "password", "start", "reset", "help"):
+                return (ws_parts[0], ws_parts[1])
+        except UnicodeEncodeError:
+            pass
     return None
+
+def _extract_multi_creds_from_text(text: str) -> list[tuple[str, str]]:
+    txt = (text or "").strip()
+    if not txt:
+        return []
+    pairs: list[tuple[str, str]] = []
+    seen_logins: set[str] = set()
+    def _add(login_val: str, pwd_val: str):
+        lg = (login_val or "").strip()
+        pw = (pwd_val or "").strip()
+        if not lg or not pw or not _is_valid_steam_login(lg):
+            return
+        low = lg.lower()
+        if low in seen_logins:
+            return
+        seen_logins.add(low)
+        pairs.append((lg, pw))
+
+    labeled_matches = list(re.finditer(
+        r'(?<!\w)(?:логин|login|аккаунт|account|user(?:name)?)\s*[:=\-]\s*(\S+)\s+(?:пароль|pass(?:word)?|pwd)\s*[:=\-]\s*(\S+)',
+        txt,
+        re.IGNORECASE,
+    ))
+    if labeled_matches:
+        for m in labeled_matches:
+            _add(m.group(1), m.group(2))
+        if pairs:
+            return pairs
+
+    lines = [l.strip() for l in txt.splitlines() if l.strip()]
+    if len(lines) >= 2:
+        line_pairs: list[tuple[str, str]] = []
+        for raw_ln in lines:
+            ln = re.sub(r'^\s*\d+[.)]\s*', '', raw_ln).strip()
+            if ":" in ln:
+                p0, p1 = ln.split(":", 1)
+                p0, p1 = p0.strip(), p1.strip()
+                if _is_valid_steam_login(p0) and p1 and not re.search(r'(?<!\w)(?:пароль|pass(?:word)?)\s*:', p1, re.IGNORECASE):
+                    line_pairs.append((p0, p1))
+                    continue
+            ws = ln.split()
+            if len(ws) == 2 and _is_valid_steam_login(ws[0]) and ws[1]:
+                try:
+                    ws[1].encode('ascii')
+                    if ws[0].lower() not in ("qr", "login", "pass", "password", "start", "reset", "help"):
+                        line_pairs.append((ws[0], ws[1]))
+                except UnicodeEncodeError:
+                    pass
+        if len(line_pairs) >= 2:
+            for p0, p1 in line_pairs:
+                _add(p0, p1)
+            if pairs:
+                return pairs
+
+    single = _extract_creds_from_text(txt)
+    if single:
+        _add(single[0], single[1])
+    return pairs
+
+def _extract_order_quantity(order, event=None, order_text: str = "") -> int:
+    for obj in (order, event):
+        if obj is None:
+            continue
+        for attr in ("amount", "quantity", "count", "qty"):
+            raw = getattr(obj, attr, None)
+            if raw in (None, "") or isinstance(raw, bool):
+                continue
+            try:
+                n = int(raw)
+                if n > 0:
+                    return max(1, min(50, n))
+            except Exception:
+                pass
+    texts = []
+    for obj in (order, event):
+        if obj is None:
+            continue
+        for attr in ("short_description", "description", "title"):
+            v = getattr(obj, attr, None)
+            if v:
+                texts.append(str(v))
+    if order_text:
+        texts.append(str(order_text))
+    for t in texts:
+        m = re.search(r'(?:^|[,\s(])(\d{1,2})\s*шт\.?(?:\s|$|[).,;!])', t, re.IGNORECASE)
+        if m:
+            try:
+                n = int(m.group(1))
+                if n > 0:
+                    return max(1, min(50, n))
+            except Exception:
+                pass
+    return 1
+
+def _sess_remaining_accounts(sess: dict[str, Any]) -> int:
+    total = max(1, int(sess.get("total_accounts", 1) or 1))
+    done = len(sess.get("completed_accounts") or [])
+    return max(0, total - done)
+
+def _start_creds_or_queue(cardinal, sess: dict[str, Any], pairs: list[tuple[str, str]], source_tag: str = "login") -> None:
+    oid = str(sess.get("order_id", "")).strip().lstrip('#')
+    chat_id = sess.get("chat_id")
+    buyer_user = sess.get("buyer_username", "")
+    country_name = _country_display(sess.get("country", "KZ"))
+    total = max(1, int(sess.get("total_accounts", 1) or 1))
+    remaining = max(1, _sess_remaining_accounts(sess))
+    chosen = pairs[:remaining]
+    extra_ignored = max(0, len(pairs) - len(chosen))
+    first_login, first_pwd = chosen[0]
+    queue = list(chosen[1:])
+    sess["login"] = first_login
+    sess["password"] = first_pwd
+    sess["account_queue"] = queue
+    sess["step"] = "processing"
+    _register_buyer_session(sess)
+    if total > 1 and len(chosen) > 1:
+        done = len(sess.get("completed_accounts") or [])
+        extra_note = f"\n(В заказе осталось {remaining} шт., лишние аккаунты сверх лимита пропущены.)" if extra_ignored else ""
+        ack_msg = (
+            f"✅ Принято аккаунтов: {len(chosen)} шт. (в заказе {done}/{total} готово, осталось {remaining} шт.).\n\n"
+            f"⏳ Начинаем с аккаунта {done + 1}/{total}: {first_login}\n"
+            f"Остальные ({len(queue)} шт.) поставлены в очередь и будут обработаны по порядку.\n"
+            f"Пожалуйста, оставайтесь на связи — при необходимости бот запросит код Steam Guard.{extra_note}"
+        )
+    else:
+        ack_msg = _render_buyer_msg(
+            "data_received",
+            login=first_login,
+            country_name=country_name,
+            order_id=oid,
+            buyer_username=buyer_user,
+            total_accounts=total,
+            remaining_accounts=remaining,
+            done_count=len(sess.get("completed_accounts") or []),
+        )
+        if total > 1:
+            done = len(sess.get("completed_accounts") or [])
+            ack_msg = f"📦 Аккаунт {done + 1}/{total} ({first_login})\n\n" + ack_msg
+    _send_buyer_fp_msg(cardinal, chat_id, ack_msg, buyer_username=buyer_user)
+    _log_event(source_tag, order_id=oid, login=first_login, queued=len(queue), total_accounts=total)
+    queue_line = f"\n• В очереди ещё: <b>{len(queue)} шт.</b>" if queue else ""
+    qty_line = f"\n• Прогресс заказа: <b>{len(sess.get('completed_accounts') or []) + 1}/{total}</b>" if total > 1 else ""
+    _notify_tg(
+        f"⏳ <b>Заказ #{oid} взят в работу (вход по логину)</b>\n\n"
+        f"• Покупатель: <b>{buyer_user or '?'}</b>\n"
+        f"• Логин Steam: <code>{first_login}</code>\n"
+        f"• Целевой регион: <b>{country_name}</b>{qty_line}{queue_line}",
+        ntype="order"
+    )
+    _schedule_order_worker(cardinal, sess, "login")
+
+def _complete_account_and_continue(cardinal, sess: dict[str, Any], login: str, res, mode: str = "login") -> None:
+    oid = str(sess.get("order_id", "")).strip().lstrip('#')
+    chat_id = sess.get("chat_id")
+    buyer_user = sess.get("buyer_username", "")
+    country = sess.get("country", "KZ")
+    country_name = _country_display(country)
+    total = max(1, int(sess.get("total_accounts", 1) or 1))
+    completed = list(sess.get("completed_accounts") or [])
+    completed.append(login)
+    sess["completed_accounts"] = completed
+    done = len(completed)
+    remaining = max(0, total - done)
+    gift_line = "\n• Активация гифта: 🎁 успешно" if getattr(res, "gift_redeemed", False) else ""
+    mode_tag = " (QR)" if mode == "qr" else ""
+
+    if total <= 1 or remaining <= 0:
+        sess["step"] = "finished"
+        if total > 1:
+            acc_list = "\n".join(f"• {idx}. {lg}" for idx, lg in enumerate(completed, 1))
+            success_msg = _render_buyer_msg(
+                "multi_all_done",
+                country_name=country_name,
+                order_id=oid,
+                login=login,
+                buyer_username=buyer_user,
+                total_accounts=total,
+                remaining_accounts=0,
+                done_count=done,
+                accounts_list=acc_list,
+            )
+        else:
+            success_msg = _render_buyer_msg(
+                "success",
+                country_name=country_name,
+                order_id=oid,
+                login=login,
+                buyer_username=buyer_user,
+            )
+        _send_buyer_fp_msg(cardinal, chat_id, success_msg, buyer_username=buyer_user)
+        _log_event("order_success", order_id=oid, login=login, country=country, actual=res.new_region, gift=res.gift_redeemed, mode=mode, done=done, total=total)
+        qty_note = f"\n• Выполнено аккаунтов: <b>{done}/{total}</b>" if total > 1 else ""
+        _notify_tg(
+            f"✅ <b>Заказ #{oid} успешно выполнен{mode_tag}!</b>\n\n"
+            f"• Покупатель: <b>{buyer_user or '?'}</b>\n"
+            f"• Логин Steam: <code>{login}</code>\n"
+            f"• Новый регион: <b>{country_name}</b>{qty_note}{gift_line}",
+            ntype="success"
+        )
+        _cancel_qr_worker(oid, reason=f"order_success_{mode}")
+        _terminate_buyer_session(oid, reason=f"{mode}_order_success", chat_id=chat_id)
+        return
+
+    _log_event("order_account_success", order_id=oid, login=login, country=country, actual=res.new_region, gift=res.gift_redeemed, mode=mode, done=done, total=total)
+    _notify_tg(
+        f"✅ <b>Заказ #{oid} · аккаунт {done}/{total} готов{mode_tag}!</b>\n\n"
+        f"• Покупатель: <b>{buyer_user or '?'}</b>\n"
+        f"• Логин Steam: <code>{login}</code>\n"
+        f"• Новый регион: <b>{country_name}</b>\n"
+        f"• Осталось аккаунтов: <b>{remaining} шт.</b>{gift_line}",
+        ntype="success"
+    )
+    for k in ("login", "password", "guard_code", "pre_entered_guard_code", "pre_entered_guard_at", "steam_session_cache", "is_silent_guard"):
+        sess.pop(k, None)
+
+    queue = list(sess.get("account_queue") or [])
+    if queue:
+        next_login, next_pwd = queue.pop(0)
+        sess["account_queue"] = queue
+        sess["login"] = next_login
+        sess["password"] = next_pwd
+        sess["step"] = "processing"
+        _register_buyer_session(sess)
+        _send_buyer_fp_msg(
+            cardinal,
+            chat_id,
+            f"✅ Аккаунт {done}/{total} ({login}) успешно переведён на {country_name}!\n\n"
+            f"⏳ Переходим к следующему аккаунту ({done + 1}/{total}): {next_login}...",
+            buyer_username=buyer_user
+        )
+        _schedule_order_worker(cardinal, sess, "login")
+        return
+
+    login_mode = sess.get("login_mode", "choice")
+    if login_mode == "qr_only":
+        sess["step"] = "waiting_qr_ready"
+    elif login_mode == "choice":
+        sess["step"] = "waiting_choice"
+    else:
+        sess["step"] = "waiting_login"
+        sess["login_wait_time"] = time.time()
+    sess.pop("reminded_login", None)
+    sess.pop("reminded_login_time", None)
+    _register_buyer_session(sess)
+    next_msg = _render_buyer_msg(
+        "multi_account_done",
+        country_name=country_name,
+        order_id=oid,
+        login=login,
+        buyer_username=buyer_user,
+        total_accounts=total,
+        remaining_accounts=remaining,
+        done_count=done,
+    )
+    _send_buyer_fp_msg(cardinal, chat_id, next_msg, buyer_username=buyer_user)
 
 _CYRILLIC_TO_LATIN_HOMOGLYPHS = {
     'А': 'A', 'а': 'A',
@@ -6032,6 +6840,74 @@ def _get_seller_profile_lots(cardinal) -> list[Any]:
             pass
     return res
 
+_ignored_orders: dict[str, float] = {}
+_in_flight_orders: set[str] = set()
+_ignored_orders_lock = threading.Lock()
+_IGNORED_ORDER_TTL = 600.0
+
+
+def _mark_order_ignored(oid: str) -> None:
+    oid = str(oid).strip().lstrip('#')
+    if not oid:
+        return
+    now = time.time()
+    with _ignored_orders_lock:
+        if len(_ignored_orders) > 2000:
+            cutoff = now - _IGNORED_ORDER_TTL
+            for k in [k for k, ts in _ignored_orders.items() if ts < cutoff]:
+                _ignored_orders.pop(k, None)
+        _ignored_orders[oid] = now
+
+
+def _is_order_ignored_or_in_flight(oid: str) -> bool:
+    oid = str(oid).strip().lstrip('#')
+    if not oid:
+        return False
+    now = time.time()
+    with _ignored_orders_lock:
+        if oid in _in_flight_orders:
+            return True
+        ts = _ignored_orders.get(oid)
+        if ts is not None:
+            if (now - ts) < _IGNORED_ORDER_TTL:
+                return True
+            _ignored_orders.pop(oid, None)
+    return False
+
+
+def _fetch_funpay_lot_title(lot_id: str | int) -> str | None:
+    try:
+        card = cardinal_instance
+        acc = getattr(card, 'account', None) if card else None
+        if not acc:
+            return None
+        lf = acc.get_lot_fields(int(str(lot_id).strip().lstrip('#')))
+        if lf:
+            title = getattr(lf, 'description', None) or getattr(lf, 'title_ru', None) or getattr(lf, 'title_en', None)
+            if title and str(title).strip():
+                return str(title).strip()
+    except Exception:
+        pass
+    return None
+
+
+def _title_matches_candidate(cand_norm: str, lot_norm: str) -> bool:
+    if not cand_norm or not lot_norm:
+        return False
+    if cand_norm == lot_norm:
+        return True
+    if len(lot_norm) >= 4:
+        if cand_norm.startswith(lot_norm):
+            tail = cand_norm[len(lot_norm):]
+            if tail and tail[0] in (",", ".", "|", ";", "("):
+                return True
+            if re.match(r"^\s+\d+\s*шт\.?$", tail):
+                return True
+        if re.search(r'(?:^|[\.,\|;\n\r])\s*' + re.escape(lot_norm) + r'\s*(?:$|[\.,\|;\n\r])', cand_norm):
+            return True
+    return False
+
+
 def _find_lot_for_order(cardinal, order, event=None, order_text: str = "") -> tuple[str | None, dict[str, Any] | None, str]:
     cfg = _load_config()
     lots = _get_lots_dict(cfg)
@@ -6151,13 +7027,13 @@ def _find_lot_for_order(cardinal, order, event=None, order_text: str = "") -> tu
 
         is_match = False
         for odc in order_desc_candidates:
-            if _normalize_title(odc) == sdesc_norm:
+            if _title_matches_candidate(_normalize_title(odc), sdesc_norm):
                 is_match = True
                 break
 
         if not is_match and order_text:
             txt_norm = _normalize_title(order_text)
-            if len(sdesc_norm) >= 4 and re.search(r'(?:^|[\.,\|;\n\r])\s*' + re.escape(sdesc_norm) + r'\s*(?:$|[\.,\|;\n\r])', txt_norm):
+            if _title_matches_candidate(txt_norm, sdesc_norm):
                 is_match = True
 
         if is_match:
@@ -6174,7 +7050,12 @@ def _find_lot_for_order(cardinal, order, event=None, order_text: str = "") -> tu
 
             return (None, None, f"other_seller_lot_ignored_{matched_seller_lot_id}")
 
-    for lid, lcfg in lots.items():
+    sorted_cfg_lots = sorted(
+        lots.items(),
+        key=lambda kv: len(str(kv[1].get("title") or "")),
+        reverse=True,
+    )
+    for lid, lcfg in sorted_cfg_lots:
         ltitle = str(lcfg.get("title") or '').strip()
         if not ltitle or ltitle.lower().startswith("лот ") or ltitle.lower().startswith("лот #"):
             continue
@@ -6184,13 +7065,13 @@ def _find_lot_for_order(cardinal, order, event=None, order_text: str = "") -> tu
 
         is_match = False
         for odc in order_desc_candidates:
-            if _normalize_title(odc) == ltitle_norm:
+            if _title_matches_candidate(_normalize_title(odc), ltitle_norm):
                 is_match = True
                 break
 
         if not is_match and order_text:
             txt_norm = _normalize_title(order_text)
-            if re.search(r'(?:^|[\.,\|;\n\r])\s*' + re.escape(ltitle_norm) + r'\s*(?:$|[\.,\|;\n\r])', txt_norm):
+            if _title_matches_candidate(txt_norm, ltitle_norm):
                 is_match = True
 
         if is_match:
@@ -6199,6 +7080,148 @@ def _find_lot_for_order(cardinal, order, event=None, order_text: str = "") -> tu
             return (lid, lcfg, "config_title_strict_match")
 
     return (None, None, "not_configured_plugin_lot")
+
+_ORDER_COUNTRY_ALIASES = {
+    "KZ": r"казахстан\w*|казахск\w*|kazakhstan|тенге",
+    "UA": r"украин\w*|ukraine|гривн\w*",
+    "AR": r"аргентин\w*|argentina",
+    "BA": r"босни\w*|bosnia",
+    "US": r"сша|usa|united states|америк\w*",
+    "IN": r"инди[яиюе]|индийск\w*|india",
+    "PL": r"польш\w*|польск\w*|poland",
+    "TR": r"турци\w*|турецк\w*|turkey|türkiye",
+    "RU": r"росси\w*|русск\w*|рф|russia",
+    "DE": r"германи\w*|немецк\w*|germany",
+    "EE": r"эстони\w*|эстонск\w*|estonia",
+    "FR": r"франци\w*|француз\w*|france",
+    "ID": r"индонези\w*|indonesia",
+    "BR": r"бразили\w*|бразильск\w*|brazil",
+    "GB": r"великобритани\w*|англи\w*|британи\w*|united kingdom",
+    "CH": r"швейцари\w*|швейцарск\w*|switzerland",
+    "SE": r"швеци\w*|шведск\w*|sweden",
+    "JP": r"япони\w*|японск\w*|japan",
+    "MY": r"малайзи\w*|malaysia",
+    "PH": r"филиппин\w*|philippines",
+    "SG": r"сингапур\w*|singapore",
+    "TH": r"таиланд\w*|тайланд\w*|thailand",
+    "VN": r"вьетнам\w*|vietnam",
+    "KR": r"коре[яиюе]|корейск\w*|korea",
+    "MX": r"мексик\w*|mexico",
+    "NZ": r"нов(?:ая|ую|ой|\.)\s*зеланди\w*|new zealand",
+    "CL": r"чили\w*|chile",
+    "CO": r"колумби\w*|colombia",
+    "PE": r"перу\w*|peru",
+    "ZA": r"юар|south africa",
+    "HK": r"гонконг\w*|hong kong",
+    "TW": r"тайван\w*|taiwan",
+    "SA": r"саудовск\w*\s+арави\w*|saudi arabia",
+    "IL": r"израил\w*|israel",
+    "KW": r"кувейт\w*|kuwait",
+    "QA": r"катар\w*|qatar",
+    "CR": r"коста[- ]рик\w*|costa rica",
+    "UY": r"уругва\w*|uruguay",
+    "BY": r"беларус\w*|белорусси\w*|belarus",
+    "AZ": r"азербайджан\w*|azerbaijan",
+    "GE": r"грузи\w*|грузинск\w*|georgia",
+    "CA": r"канад\w*|canada",
+    "AU": r"австрали\w*|australia",
+    "CN": r"кита[йяюе]\w*|китайск\w*|china",
+    "AE": r"оаэ|uae|эмират\w*",
+    "UZ": r"узбекистан\w*|uzbekistan",
+    "AM": r"армени\w*|армянск\w*|armenia",
+    "KG": r"киргизи\w*|кыргызстан\w*|kyrgyzstan",
+    "MD": r"молдов\w*|молдави\w*|moldova",
+    "NO": r"норвеги\w*|норвежск\w*|norway",
+    "NL": r"нидерланд\w*|голланд\w*|netherlands",
+    "IT": r"итали\w*|итальянск\w*|italy",
+    "ES": r"испани\w*|испанск\w*|spain",
+    "CZ": r"чехи\w*|чешск\w*|czech\w*",
+    "AT": r"австри\w*|austria",
+    "FI": r"финлянди\w*|финск\w*|finland",
+    "DK": r"дани\w*|датск\w*|denmark",
+    "PT": r"португали\w*|португальск\w*|portugal",
+    "IE": r"ирланди\w*|irland|ireland",
+    "BE": r"бельги\w*|belgium",
+    "GR": r"греци\w*|греческ\w*|greece",
+    "RO": r"румыни\w*|romania",
+    "HU": r"венгри\w*|hungary",
+    "BG": r"болгари\w*|bulgaria",
+    "SK": r"словаки\w*|slovakia",
+    "LT": r"литв\w*|lithuania",
+    "LV": r"латви\w*|latvia",
+    "RS": r"серби\w*|serbia",
+    "PK": r"пакистан\w*|pakistan",
+    "EG": r"егип(?:ет|т\w*)|egypt",
+    "NG": r"нигери\w*|nigeria",
+}
+
+_KNOWN_COUNTRY_CODES = set(COUNTRY_NAMES.keys()) | set(_ORDER_COUNTRY_ALIASES.keys())
+
+
+def _order_country_evidence(*texts: str) -> set[str]:
+    countries = set()
+    for raw in texts:
+        text = str(raw or "")
+        for flag in re.findall(r"[🇦-🇿]{2}", text):
+            cc_flag = "".join(chr(ord(c) - 127397) for c in flag)
+            if cc_flag in _KNOWN_COUNTRY_CODES:
+                countries.add(cc_flag)
+        for cc, pattern in _ORDER_COUNTRY_ALIASES.items():
+            if re.search(r"(?<!\w)(?:" + pattern + r")(?!\w)", text, re.IGNORECASE):
+                countries.add(cc)
+        for code in re.findall(r"\(([A-Z]{2})\)", text):
+            if code in _KNOWN_COUNTRY_CODES:
+                countries.add(code)
+    return countries
+
+
+def _extract_target_countries(*texts: str) -> set[str]:
+
+    targets: set[str] = set()
+    for raw in texts:
+        text = str(raw or "")
+        for flag in re.findall(r"[🇦-🇿]{2}", text):
+            cc_flag = "".join(chr(ord(c) - 127397) for c in flag)
+            if cc_flag in _KNOWN_COUNTRY_CODES:
+                targets.add(cc_flag)
+        for cc, pattern in _ORDER_COUNTRY_ALIASES.items():
+            if re.search(
+                r"(?<!\w)(?:на|в|to|→|->)\s+(?:[🇦-🇿]{2}\s*)?(?:" + pattern + r")(?!\w)",
+                text,
+                re.IGNORECASE,
+            ):
+                targets.add(cc)
+    return targets
+
+
+def _detect_country_from_text(text: str) -> str | None:
+    targets = _extract_target_countries(text)
+    if len(targets) == 1:
+        return next(iter(targets))
+    found = _order_country_evidence(text)
+    if len(found) == 1:
+        return next(iter(found))
+    if targets:
+        return sorted(targets)[0]
+    if found:
+        return sorted(found)[0]
+    return None
+
+
+def _guard_order_result(res: AccountRegionResult, country: str, order_id: str) -> AccountRegionResult:
+    if not res.is_success:
+        return res
+    actual = str(res.new_region or "").strip().upper()
+    if actual != country:
+        _log_event("order_region_result_blocked", level=logging.WARNING, order_id=order_id, expected=country, actual=actual or "unknown")
+        return AccountRegionResult(
+            res.login, RegionResult.FAIL_WRONG_REGION, new_region=res.new_region,
+            error=f"Заказан {country}, итоговый регион {actual or 'неизвестен'}. Заказ не подтверждён.",
+            gift_results=res.gift_results, failure_reason=FailureReason.VERIFY_FAILED,
+        )
+    _log_event("order_region_result_verified", order_id=order_id, expected=country, actual=actual)
+    return res
+
 
 def _process_incoming_order(cardinal, order, event=None, order_text: str = ""):
     global cardinal_instance
@@ -6212,6 +7235,20 @@ def _process_incoming_order(cardinal, order, event=None, order_text: str = ""):
         oid = oid[1:]
     if not oid:
         return
+    if _is_order_processed(oid):
+        return
+    with _ignored_orders_lock:
+        if oid in _in_flight_orders:
+            return
+        _in_flight_orders.add(oid)
+    try:
+        _process_incoming_order_body(cardinal, order, event, order_text, cfg, oid)
+    finally:
+        with _ignored_orders_lock:
+            _in_flight_orders.discard(oid)
+
+
+def _process_incoming_order_body(cardinal, order, event, order_text: str, cfg: dict[str, Any], oid: str):
     if _is_order_processed(oid):
         return
     buyer_name = str(
@@ -6230,21 +7267,25 @@ def _process_incoming_order(cardinal, order, event=None, order_text: str = ""):
     lot_id, lot_cfg, match_reason = _find_lot_for_order(cardinal, order, event, order_text)
     if not lot_id or not lot_cfg:
         _log_event("order_miss", level=logging.INFO, order_id=oid, reason=match_reason, configured_lots=list(_get_lots_dict(cfg).keys()))
+        if match_reason.startswith(("different_lot_id_ignored_", "different_category_", "lot_disabled_", "topup_order_ignored", "other_seller_lot_ignored_")):
+            _mark_order_ignored(oid)
         return
-    country = lot_cfg.get("country", "KZ")
+    country = str(lot_cfg.get("country") or "").strip().upper()
     _log_event("order_matched", order_id=oid, lot_id=lot_id, method=match_reason, country=country)
     if not lot_cfg.get("enabled", False):
         _log_event("lot_disabled", level=logging.WARNING, order_id=oid, lot_id=lot_id)
+        _mark_order_ignored(oid)
         return
     chat_id = getattr(order, 'chat_id', None) or getattr(event, 'chat_id', None)
+    full_ord_cached = None
     if not chat_id and getattr(cardinal, 'account', None):
         try:
-            full_ord = cardinal.account.get_order(oid)
-            chat_id = getattr(full_ord, 'chat_id', None)
+            full_ord_cached = cardinal.account.get_order(oid)
+            chat_id = getattr(full_ord_cached, 'chat_id', None)
             if not buyer_name or buyer_name == '?':
-                buyer_name = str(getattr(full_ord, 'buyer_username', '?') or '?')
+                buyer_name = str(getattr(full_ord_cached, 'buyer_username', '?') or '?')
             if not buyer_id:
-                buyer_id = getattr(full_ord, 'buyer_id', None)
+                buyer_id = getattr(full_ord_cached, 'buyer_id', None)
         except Exception as e:
             logger.warning(f"[{NAME}] get_order({oid}) fallback: {e}")
     if (not chat_id or not str(chat_id).isdigit()) and buyer_name and buyer_name != '?' and getattr(cardinal, 'account', None):
@@ -6257,6 +7298,67 @@ def _process_incoming_order(cardinal, order, event=None, order_text: str = ""):
     if not chat_id:
         _log_event("order_no_chat_id", level=logging.WARNING, order_id=oid, lot_id=lot_id)
         return
+    order_texts_primary = [
+        str(getattr(order, "short_description", "") or ""),
+        str(getattr(order, "description", "") or ""),
+        str(getattr(order, "title", "") or ""),
+    ]
+    purchased = _order_country_evidence(*order_texts_primary)
+    target_evidence = _extract_target_countries(*order_texts_primary)
+    if not purchased and order_text:
+        purchased = _order_country_evidence(order_text)
+        target_evidence = _extract_target_countries(order_text)
+    if not purchased and getattr(cardinal, "account", None):
+        try:
+            full_order = full_ord_cached or cardinal.account.get_order(oid)
+            fo_texts = [
+                str(getattr(full_order, "short_description", "") or ""),
+                str(getattr(full_order, "description", "") or ""),
+                str(getattr(full_order, "title", "") or ""),
+            ]
+            purchased = _order_country_evidence(*fo_texts)
+            target_evidence = _extract_target_countries(*fo_texts)
+        except Exception:
+            pass
+    configured_title = _order_country_evidence(lot_cfg.get("title", ""))
+    valid_cc = bool(re.fullmatch(r"[A-Z]{2}", country))
+    region_ok = False
+    verify_note = ""
+    if valid_cc:
+        if purchased == {country}:
+            region_ok = True
+
+            if configured_title and configured_title != {country}:
+                live_desc = next((t.strip() for t in order_texts_primary if t.strip()), "")
+                if live_desc:
+                    try:
+                        cfg_upd = _load_config()
+                        lots_upd = _get_lots_dict(cfg_upd)
+                        if str(lot_id) in lots_upd:
+                            lots_upd[str(lot_id)]["title"] = live_desc
+                            cfg_upd["lots"] = lots_upd
+                            _save_config(cfg_upd)
+                            lot_cfg["title"] = live_desc
+                            _log_event("lot_title_synced", lot_id=lot_id, country=country, old_title_countries=sorted(configured_title))
+                    except Exception:
+                        pass
+        elif len(purchased) > 1 and country in purchased:
+            if not target_evidence or country in target_evidence:
+                region_ok = True
+                verify_note = "multi_country_target_ok"
+        elif not purchased:
+            if match_reason in ("direct_candidate_match", "seller_lot_match") and (not configured_title or country in configured_title):
+                region_ok = True
+                verify_note = "trusted_lot_id"
+    if not region_ok:
+        expected_text = ", ".join(sorted(purchased)) or "не определён"
+        title_text = ", ".join(sorted(configured_title)) or "—"
+        _log_event("order_region_blocked", level=logging.WARNING, order_id=oid, lot_id=lot_id, purchased=expected_text, configured=country, title_countries=sorted(configured_title))
+        _mark_order_processed(oid)
+        _send_buyer_fp_msg(cardinal, chat_id, f"⚠️ Заказ #{oid}: не удалось однозначно сверить купленный регион. Автоматическая смена остановлена. Обратитесь к продавцу.", buyer_username=buyer_name)
+        _notify_tg(f"🚨 <b>Несовпадение региона заказа #{html.escape(oid)}</b>\nЛот: #{html.escape(str(lot_id))}\nКуплено (по описанию): {html.escape(expected_text)}\nВ настройках лота: {html.escape(country)}\nВ сохранённом названии: {html.escape(title_text)}\nСмена не выполнялась. Нужна ручная проверка.", ntype="error")
+        return
+    _log_event("order_region_verified", order_id=oid, lot_id=lot_id, purchased=country, configured=country, note=verify_note or None)
     country_name = _country_display(country)
     proxies = list(lot_cfg.get("proxies") or [])
     if not proxies:
@@ -6294,6 +7396,9 @@ def _process_incoming_order(cardinal, order, event=None, order_text: str = ""):
         )
         return
     qr_mode = _get_qr_mode(cfg)
+    order_qty = _extract_order_quantity(full_ord_cached or order, event, order_text)
+    if order_qty == 1 and full_ord_cached is not None and order is not None:
+        order_qty = _extract_order_quantity(order, event, order_text)
     sess = {
         "order_id": oid,
         "buyer_username": buyer_name,
@@ -6304,23 +7409,38 @@ def _process_incoming_order(cardinal, order, event=None, order_text: str = ""):
         "cancel_qr_event": threading.Event(),
         "chat_id": chat_id,
         "country": country,
+        "purchased_country": country,
         "proxies": proxies,
+        "total_accounts": order_qty,
+        "completed_accounts": [],
+        "account_queue": [],
         "created_at": time.time(),
     }
+    qty_tg_line = f"\n• Количество: <b>{order_qty} шт.</b>" if order_qty > 1 else ""
 
     if qr_mode == "choice":
         sess["step"] = "waiting_choice"
         _register_buyer_session(sess, buyer_id=buyer_id)
         _mark_order_processed(oid)
-        msg = _render_buyer_msg("welcome_menu", country_name=country_name, order_id=oid, buyer_username=buyer_name)
-        if not msg:
-            msg = _render_buyer_msg("welcome_qr_choice", country_name=country_name, order_id=oid, buyer_username=buyer_name)
+        if order_qty > 1:
+            msg = _render_buyer_msg(
+                "welcome_multi_menu",
+                country_name=country_name,
+                order_id=oid,
+                buyer_username=buyer_name,
+                total_accounts=order_qty,
+                remaining_accounts=order_qty,
+            )
+        else:
+            msg = _render_buyer_msg("welcome_menu", country_name=country_name, order_id=oid, buyer_username=buyer_name)
+            if not msg:
+                msg = _render_buyer_msg("welcome_qr_choice", country_name=country_name, order_id=oid, buyer_username=buyer_name)
         _send_buyer_fp_msg(cardinal, chat_id, msg, buyer_username=buyer_name)
-        _log_event("order_welcome_menu_sent", order_id=oid, chat_id=chat_id, mode="choice")
+        _log_event("order_welcome_menu_sent", order_id=oid, chat_id=chat_id, mode="choice", qty=order_qty)
         _notify_tg(
             f"🛒 <b>Новый заказ #{oid}</b>\n\n"
             f"• Покупатель: <b>{buyer_name}</b>\n"
-            f"• Лот: <b>#{lot_id}</b> ({country_name})\n"
+            f"• Лот: <b>#{lot_id}</b> ({country_name}){qty_tg_line}\n"
             f"• Режим входа: <b>{_qr_mode_label(qr_mode)}</b> (ожидаем выбор 1 или 2)",
             ntype="order"
         )
@@ -6332,12 +7452,14 @@ def _process_incoming_order(cardinal, order, event=None, order_text: str = ""):
         msg = _render_buyer_msg("qr_ready_prompt", country_name=country_name, order_id=oid, buyer_username=buyer_name)
         if not msg:
             msg = _render_buyer_msg("welcome_qr_only", country_name=country_name, order_id=oid, buyer_username=buyer_name)
+        if order_qty > 1:
+            msg = f"📦 В вашем заказе #{oid} — {order_qty} шт. Аккаунты будут обработаны по очереди.\n\n{msg}"
         _send_buyer_fp_msg(cardinal, chat_id, msg, buyer_username=buyer_name)
-        _log_event("order_qr_ready_prompt_sent", order_id=oid, chat_id=chat_id, mode="qr_only")
+        _log_event("order_qr_ready_prompt_sent", order_id=oid, chat_id=chat_id, mode="qr_only", qty=order_qty)
         _notify_tg(
             f"🛒 <b>Новый заказ #{oid}</b>\n\n"
             f"• Покупатель: <b>{buyer_name}</b>\n"
-            f"• Лот: <b>#{lot_id}</b> ({country_name})\n"
+            f"• Лот: <b>#{lot_id}</b> ({country_name}){qty_tg_line}\n"
             f"• Режим входа: <b>{_qr_mode_label(qr_mode)}</b> (ожидаем готовность «+»)",
             ntype="order"
         )
@@ -6347,22 +7469,25 @@ def _process_incoming_order(cardinal, order, event=None, order_text: str = ""):
     sess["login_wait_time"] = time.time()
     _register_buyer_session(sess, buyer_id=buyer_id)
     _mark_order_processed(oid)
+    welcome_key = "welcome_multi" if order_qty > 1 else "welcome"
     welcome_text = _render_buyer_msg(
-        "welcome",
+        welcome_key,
         country_name=country_name,
         order_id=oid,
         buyer_username=buyer_name,
-        login=""
+        login="",
+        total_accounts=order_qty,
+        remaining_accounts=order_qty,
     )
     sent_ok = _send_buyer_fp_msg(cardinal, chat_id, welcome_text, buyer_username=buyer_name)
     if sent_ok:
-        _log_event("order_welcome_sent", order_id=oid, chat_id=chat_id, country=country)
+        _log_event("order_welcome_sent", order_id=oid, chat_id=chat_id, country=country, qty=order_qty)
     else:
         _log_event("order_welcome_error", level=logging.ERROR, order_id=oid, chat_id=chat_id)
     _notify_tg(
         f"🛒 <b>Новый заказ #{oid}</b>\n\n"
         f"• Покупатель: <b>{buyer_name}</b>\n"
-        f"• Лот: <b>#{lot_id}</b> ({country_name})\n"
+        f"• Лот: <b>#{lot_id}</b> ({country_name}){qty_tg_line}\n"
         f"• Статус: <b>Шаг 1 из 2</b> (ожидаем логин Steam)",
         ntype="order"
     )
@@ -6468,9 +7593,11 @@ def _handle_new_message_impl(cardinal, event, *args):
         oid = m.group(1).strip()
         with _processed_orders_lock:
             already = oid in _processed_orders
-        if not already:
+        if not already and not _is_order_ignored_or_in_flight(oid):
             _log_event("order_msg_fallback", order_id=oid, text=msg_text[:120])
             def _fallback_order_job():
+                if _is_order_processed(oid) or _is_order_ignored_or_in_flight(oid):
+                    return
                 full_ord = None
                 if getattr(cardinal, 'account', None):
                     try:
@@ -6530,13 +7657,19 @@ def _handle_new_message_impl(cardinal, event, *args):
         sess.pop("pre_entered_guard_at", None)
         sess.pop("steam_session_cache", None)
         sess.pop("is_silent_guard", None)
+        sess["account_queue"] = []
         login_mode = sess.get("login_mode", "choice")
+        total_acc = max(1, int(sess.get("total_accounts", 1) or 1))
+        rem_acc = max(1, _sess_remaining_accounts(sess))
         if login_mode == "choice":
             sess["step"] = "waiting_choice"
             _register_buyer_session(sess)
-            msg = _render_buyer_msg("welcome_menu", country_name=country_name, order_id=oid, buyer_username=sess.get("buyer_username"))
-            if not msg:
-                msg = _render_buyer_msg("welcome_qr_choice", country_name=country_name, order_id=oid, buyer_username=sess.get("buyer_username"))
+            if total_acc > 1:
+                msg = _render_buyer_msg("welcome_multi_menu", country_name=country_name, order_id=oid, buyer_username=sess.get("buyer_username"), total_accounts=total_acc, remaining_accounts=rem_acc)
+            else:
+                msg = _render_buyer_msg("welcome_menu", country_name=country_name, order_id=oid, buyer_username=sess.get("buyer_username"))
+                if not msg:
+                    msg = _render_buyer_msg("welcome_qr_choice", country_name=country_name, order_id=oid, buyer_username=sess.get("buyer_username"))
             _send_buyer_fp_msg(cardinal, chat_id, f"🔄 Сессия сброшена.\n\n{msg}", buyer_username=sess.get("buyer_username"))
             _log_event("order_session_reset", order_id=oid, mode="choice")
             return
@@ -6555,29 +7688,17 @@ def _handle_new_message_impl(cardinal, event, *args):
             sess.pop("reminded_login", None)
             sess.pop("reminded_login_time", None)
             _register_buyer_session(sess)
-            msg = _render_buyer_msg("welcome", country_name=country_name, order_id=oid, buyer_username=sess.get("buyer_username"))
+            w_key = "welcome_multi" if total_acc > 1 else "welcome"
+            msg = _render_buyer_msg(w_key, country_name=country_name, order_id=oid, buyer_username=sess.get("buyer_username"), total_accounts=total_acc, remaining_accounts=rem_acc)
             _send_buyer_fp_msg(cardinal, chat_id, f"🔄 Сессия сброшена.\n\n{msg}", buyer_username=sess.get("buyer_username"))
             _log_event("order_session_reset", order_id=oid, mode="login")
             return
 
     if step == "waiting_choice":
-        creds = _extract_creds_from_text(msg_text)
-        if creds:
+        multi_creds = _extract_multi_creds_from_text(msg_text)
+        if multi_creds:
             _cancel_qr_worker(oid, reason="creds_from_choice_menu")
-            sess["login"], sess["password"] = creds
-            sess["step"] = "processing"
-            _register_buyer_session(sess)
-            ack_msg = _render_buyer_msg("data_received", login=creds[0], country_name=country_name, order_id=oid, buyer_username=sess.get("buyer_username", ""))
-            _send_buyer_fp_msg(cardinal, chat_id, ack_msg, buyer_username=sess.get("buyer_username"))
-            _log_event("order_creds_received_from_menu", order_id=oid, login=creds[0])
-            _notify_tg(
-                f"⏳ <b>Заказ #{oid} взят в работу (вход по логину)</b>\n\n"
-                f"• Покупатель: <b>{sess.get('buyer_username', '?')}</b>\n"
-                f"• Логин Steam: <code>{creds[0]}</code>\n"
-                f"• Целевой регион: <b>{country_name}</b>",
-                ntype="order"
-            )
-            _schedule_order_worker(cardinal, sess, "login")
+            _start_creds_or_queue(cardinal, sess, multi_creds, source_tag="order_creds_received_from_menu")
             return
 
         if raw_low in ("1", "1️⃣", "логин", "login", "пароль", "pass", "данные"):
@@ -6587,7 +7708,10 @@ def _handle_new_message_impl(cardinal, event, *args):
             sess.pop("reminded_login", None)
             sess.pop("reminded_login_time", None)
             _register_buyer_session(sess)
-            w_msg = _render_buyer_msg("welcome", country_name=country_name, order_id=oid, buyer_username=sess.get("buyer_username", ""))
+            total_acc = max(1, int(sess.get("total_accounts", 1) or 1))
+            rem_acc = max(1, _sess_remaining_accounts(sess))
+            w_key = "welcome_multi" if total_acc > 1 else "welcome"
+            w_msg = _render_buyer_msg(w_key, country_name=country_name, order_id=oid, buyer_username=sess.get("buyer_username", ""), total_accounts=total_acc, remaining_accounts=rem_acc)
             _send_buyer_fp_msg(cardinal, chat_id, w_msg, buyer_username=sess.get("buyer_username"))
             _log_event("order_choice_login_selected", order_id=oid)
             return
@@ -6634,23 +7758,10 @@ def _handle_new_message_impl(cardinal, event, *args):
         return
 
     elif step == "waiting_qr_ready":
-        creds = _extract_creds_from_text(msg_text)
-        if creds:
+        multi_creds = _extract_multi_creds_from_text(msg_text)
+        if multi_creds:
             _cancel_qr_worker(oid, reason="creds_from_qr_ready")
-            sess["login"], sess["password"] = creds
-            sess["step"] = "processing"
-            _register_buyer_session(sess)
-            ack_msg = _render_buyer_msg("data_received", login=creds[0], country_name=country_name, order_id=oid, buyer_username=sess.get("buyer_username", ""))
-            _send_buyer_fp_msg(cardinal, chat_id, ack_msg, buyer_username=sess.get("buyer_username"))
-            _log_event("order_creds_received_from_qr_ready", order_id=oid, login=creds[0])
-            _notify_tg(
-                f"⏳ <b>Заказ #{oid} взят в работу (вход по логину)</b>\n\n"
-                f"• Покупатель: <b>{sess.get('buyer_username', '?')}</b>\n"
-                f"• Логин Steam: <code>{creds[0]}</code>\n"
-                f"• Целевой регион: <b>{country_name}</b>",
-                ntype="order"
-            )
-            _schedule_order_worker(cardinal, sess, "login")
+            _start_creds_or_queue(cardinal, sess, multi_creds, source_tag="order_creds_received_from_qr_ready")
             return
 
         if raw_low in ("+", "++", "готов", "го", "давай", "сканирую", "2", "2️⃣", "qr", "кьюар"):
@@ -6707,29 +7818,10 @@ def _handle_new_message_impl(cardinal, event, *args):
             _schedule_order_worker(cardinal, sess, "qr")
             return
 
-        creds = _extract_creds_from_text(msg_text)
-        if creds:
+        multi_creds = _extract_multi_creds_from_text(msg_text)
+        if multi_creds:
             _cancel_qr_worker(oid, reason="creds_from_qr")
-            sess["login"], sess["password"] = creds
-            sess["step"] = "processing"
-            _register_buyer_session(sess)
-            ack_msg = _render_buyer_msg(
-                "data_received",
-                login=creds[0],
-                country_name=country_name,
-                order_id=oid,
-                buyer_username=sess.get("buyer_username", "")
-            )
-            _send_buyer_fp_msg(cardinal, chat_id, ack_msg, buyer_username=sess.get("buyer_username"))
-            _log_event("order_creds_received_from_qr", order_id=oid, login=creds[0])
-            _notify_tg(
-                f"⏳ <b>Заказ #{oid} взят в работу (вход по логину)</b>\n\n"
-                f"• Покупатель: <b>{sess.get('buyer_username', '?')}</b>\n"
-                f"• Логин Steam: <code>{creds[0]}</code>\n"
-                f"• Целевой регион: <b>{country_name}</b>",
-                ntype="order"
-            )
-            _schedule_order_worker(cardinal, sess, "login")
+            _start_creds_or_queue(cardinal, sess, multi_creds, source_tag="order_creds_received_from_qr")
             return
 
         if raw_low in ("1", "1️⃣", "логин", "пароль"):
@@ -6739,7 +7831,10 @@ def _handle_new_message_impl(cardinal, event, *args):
             sess.pop("reminded_login", None)
             sess.pop("reminded_login_time", None)
             _register_buyer_session(sess)
-            w_msg = _render_buyer_msg("welcome", country_name=country_name, order_id=oid, buyer_username=sess.get("buyer_username", ""))
+            total_acc = max(1, int(sess.get("total_accounts", 1) or 1))
+            rem_acc = max(1, _sess_remaining_accounts(sess))
+            w_key = "welcome_multi" if total_acc > 1 else "welcome"
+            w_msg = _render_buyer_msg(w_key, country_name=country_name, order_id=oid, buyer_username=sess.get("buyer_username", ""), total_accounts=total_acc, remaining_accounts=rem_acc)
             _send_buyer_fp_msg(cardinal, chat_id, w_msg, buyer_username=sess.get("buyer_username"))
             _log_event("order_switched_from_qr_to_login", order_id=oid)
             return
@@ -6780,28 +7875,9 @@ def _handle_new_message_impl(cardinal, event, *args):
         return
 
     elif step in ("waiting_login", "waiting_credentials"):
-        creds = _extract_creds_from_text(msg_text)
-        if creds:
-            sess["login"], sess["password"] = creds
-            sess["step"] = "processing"
-            _register_buyer_session(sess)
-            ack_msg = _render_buyer_msg(
-                "data_received",
-                login=creds[0],
-                country_name=country_name,
-                order_id=oid,
-                buyer_username=sess.get("buyer_username", "")
-            )
-            _send_buyer_fp_msg(cardinal, chat_id, ack_msg, buyer_username=sess.get("buyer_username"))
-            _log_event("order_creds_received", order_id=oid, login=creds[0])
-            _notify_tg(
-                f"⏳ <b>Заказ #{oid} взят в работу</b>\n\n"
-                f"• Покупатель: <b>{sess.get('buyer_username', '?')}</b>\n"
-                f"• Логин Steam: <code>{creds[0]}</code>\n"
-                f"• Целевой регион: <b>{country_name}</b>",
-                ntype="order"
-            )
-            _schedule_order_worker(cardinal, sess, "login")
+        multi_creds = _extract_multi_creds_from_text(msg_text)
+        if multi_creds:
+            _start_creds_or_queue(cardinal, sess, multi_creds, source_tag="order_creds_received")
         else:
             login_val = msg_text.strip()
             if not _is_valid_steam_login(login_val):
@@ -7026,6 +8102,8 @@ def finish_failed_order(
 
     if refund_enabled is None:
         refund_enabled = should_refund(effective_reason, order_id=oid)
+    if len(sess.get("completed_accounts") or []) > 0:
+        refund_enabled = False
 
     refund_ok = False
     if refund_enabled:
@@ -7062,7 +8140,7 @@ def finish_failed_order(
     elif effective_reason == FailureReason.STEAM_RATE_LIMIT:
         fail_msg = _render_buyer_msg("error_refund" if refund_ok else "error_no_refund", order_id=oid, reason="Временное ограничение запросов Steam (Rate Limit)", login=login, buyer_username=buyer_user)
     elif effective_reason == FailureReason.VERIFY_FAILED:
-        fail_msg = _render_buyer_msg("error_refund" if refund_ok else "error_no_refund", order_id=oid, reason="Смена региона не подтверждена страницами Steam", login=login, buyer_username=buyer_user)
+        fail_msg = _render_buyer_msg("error_refund" if refund_ok else "error_no_refund", order_id=oid, reason=fail_reason, login=login, buyer_username=buyer_user)
     elif effective_reason == FailureReason.USER_TIMEOUT:
         fail_msg = _render_buyer_msg("error_refund" if refund_ok else "error_no_refund", order_id=oid, reason="Время ожидания ответа покупателя истекло", login=login, buyer_username=buyer_user)
     elif effective_reason == FailureReason.WRONG_CREDENTIALS:
@@ -7145,7 +8223,7 @@ def finish_failed_order(
             f"Логин: <code>{login or 'не указан'}</code>\n\n"
             f"Регион: {country_name}\n\n"
             f"Причина:\n"
-            f"Финальная проверка региона не прошла (страницы Steam не подтвердили смену региона).\n\n"
+            f"{html.escape(fail_reason)}\n\n"
             f"Возврат: {ref_status_str}"
         )
     elif effective_reason == FailureReason.STEAM_TEMP_ERROR:
@@ -7207,7 +8285,7 @@ def finish_failed_order(
 def _run_qr_order_process(cardinal, sess):
     chat_id = sess["chat_id"]
     country = sess["country"]
-    proxies = sess.get("proxies") or _load_proxies()
+    proxies = list(sess.get("proxies") or [])
     lot_id = sess.get("lot_id")
     oid = str(sess.get("order_id", ""))
     buyer_user = sess.get("buyer_username", "")
@@ -7217,6 +8295,11 @@ def _run_qr_order_process(cardinal, sess):
     sess["cancel_qr_event"] = cancel_evt
     _log_event("qr_worker_started", order_id=oid, chat_id=chat_id)
 
+    if sess.get("purchased_country") != country:
+        finish_failed_order(cardinal, sess, effective_reason=FailureReason.VERIFY_FAILED,
+                            error_text="Купленный регион не совпадает с целевым. Смена остановлена.",
+                            mode="qr", refund_enabled=False)
+        return
     if not proxies:
         if cfg.get("auto_deactivate_lots", True) and lot_id:
             _deactivate_funpay_lot(cardinal, lot_id)
@@ -7316,8 +8399,9 @@ def _run_qr_order_process(cardinal, sess):
         login = res.login or "(qr)"
         sess["login"] = login
 
+        res = _guard_order_result(res, country, oid)
         if reserved_gift:
-            if res.is_success and res.gift_redeemed:
+            if res.gift_redeemed:
                 _commit_gift_code(reserved_gift)
                 logger.info(f"[{login}] Гифт-код {_mask_gift_code(reserved_gift)} успешно активирован.")
             else:
@@ -7333,26 +8417,7 @@ def _run_qr_order_process(cardinal, sess):
             if res.gift_redeemed:
                 st["gifts_redeemed"] = st.get("gifts_redeemed", 0) + 1
             _save_stats(st)
-            sess["step"] = "finished"
-            success_msg = _render_buyer_msg(
-                "success",
-                country_name=country_name,
-                order_id=oid,
-                login=login,
-                buyer_username=buyer_user
-            )
-            _send_buyer_fp_msg(cardinal, chat_id, success_msg, buyer_username=buyer_user)
-            _log_event("order_success", order_id=oid, login=login, country=country, gift=res.gift_redeemed, mode="qr")
-            gift_line = "\n• Активация гифта: 🎁 успешно" if res.gift_redeemed else ""
-            _notify_tg(
-                f"✅ <b>Заказ #{oid} успешно выполнен (QR)!</b>\n\n"
-                f"• Покупатель: <b>{buyer_user or '?'}</b>\n"
-                f"• Логин Steam: <code>{login}</code>\n"
-                f"• Новый регион: <b>{country_name}</b>"
-                f"{gift_line}",
-                ntype="success"
-            )
-            _terminate_buyer_session(oid, reason="order_success_qr", chat_id=chat_id)
+            _complete_account_and_continue(cardinal, sess, login, res, mode="qr")
         else:
             effective_reason = classify_failure_reason(res, proxy_pool=proxy_pool)
             if effective_reason == FailureReason.QR_TIMEOUT:
@@ -7429,12 +8494,17 @@ def _run_order_process(cardinal, sess):
     login = sess["login"]
     password = sess["password"]
     country = sess["country"]
-    proxies = sess.get("proxies") or _load_proxies()
+    proxies = list(sess.get("proxies") or [])
     lot_id = sess.get("lot_id")
     oid = str(sess.get("order_id", ""))
     buyer_user = sess.get("buyer_username", "")
     cfg = _load_config()
     country_name = _country_display(country)
+    if sess.get("purchased_country") != country:
+        finish_failed_order(cardinal, sess, effective_reason=FailureReason.VERIFY_FAILED,
+                            error_text="Купленный регион не совпадает с целевым. Смена остановлена.",
+                            mode="login", refund_enabled=False)
+        return
     if not proxies:
         if cfg.get("auto_deactivate_lots", True) and lot_id:
             _deactivate_funpay_lot(cardinal, lot_id)
@@ -7512,6 +8582,7 @@ def _run_order_process(cardinal, sess):
                 _send_buyer_fp_msg(cardinal, chat_id, push_msg, buyer_username=buyer_user)
                 _log_event("order_guard_push_requested", order_id=oid, login=login)
                 return ""
+
 
             if (not is_retry) and code_prompt_count == 0 and guard_type == "device":
                 pre_code = str(sess.pop("pre_entered_guard_code", "") or "").strip().upper()
@@ -7610,8 +8681,9 @@ def _run_order_process(cardinal, sess):
                 _release_gift_code(reserved_gift)
             logger.info(f"[{NAME}] Заказ #{oid} был сброшен/отменён покупателем, прерываем выполнение.")
             return
+        res = _guard_order_result(res, country, oid)
         if reserved_gift:
-            if res.is_success and res.gift_redeemed:
+            if res.gift_redeemed:
                 _commit_gift_code(reserved_gift)
                 logger.info(f"[{login}] Гифт-код {_mask_gift_code(reserved_gift)} успешно активирован и списан.")
             else:
@@ -7634,7 +8706,7 @@ def _run_order_process(cardinal, sess):
                 alive_found = 0
                 for p in cfg_proxies:
                     try:
-                        ok, _ = await check_proxy(p, timeout=5.0)
+                        ok, _ = await check_proxy(p, timeout=10.0)
                         if ok:
                             alive_found += 1
                             break
@@ -7659,27 +8731,7 @@ def _run_order_process(cardinal, sess):
             if res.gift_redeemed:
                 st["gifts_redeemed"] = st.get("gifts_redeemed", 0) + 1
             _save_stats(st)
-            sess["step"] = "finished"
-            success_msg = _render_buyer_msg(
-                "success",
-                country_name=_country_display(country),
-                order_id=oid,
-                login=login,
-                buyer_username=buyer_user
-            )
-            _send_buyer_fp_msg(cardinal, chat_id, success_msg, buyer_username=buyer_user)
-            _log_event("order_success", order_id=oid, login=login, country=country, gift=res.gift_redeemed)
-            gift_line = "\n• Активация гифта: 🎁 успешно" if res.gift_redeemed else ""
-            _notify_tg(
-                f"✅ <b>Заказ #{oid} успешно выполнен!</b>\n\n"
-                f"• Покупатель: <b>{buyer_user or '?'}</b>\n"
-                f"• Логин Steam: <code>{login}</code>\n"
-                f"• Новый регион: <b>{_country_display(country)}</b>"
-                f"{gift_line}",
-                ntype="success"
-            )
-            _cancel_qr_worker(oid, reason="order_success_login")
-            _terminate_buyer_session(oid, reason="login_order_success", chat_id=chat_id)
+            _complete_account_and_continue(cardinal, sess, login, res, mode="login")
         else:
             if sess.get("is_silent_guard") and cfg.get("buyer_inactivity_reminders", True):
                 refund_enabled = should_refund(FailureReason.USER_TIMEOUT, order_id=oid)
